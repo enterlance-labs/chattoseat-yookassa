@@ -77,3 +77,33 @@ export interface AdminBookings {
   events: AdminEventSummary[];
   bookings: AdminBooking[];
 }
+
+export interface ChatToolTrace {
+  tool: string;
+  label: string;
+  mcpAction?: string;
+  ok: boolean;
+}
+
+export interface ChatBookingCard {
+  id: string;
+  profileId: string;
+  eventId: string;
+  eventTitle: string;
+  seats: number;
+  amountKopecks: number;
+  status: BookingStatus;
+  paymentId: string | null;
+  paymentUrl: string | null;
+  paymentStatus: string | null;
+  holdUntil: string | null;
+  createdAt: string;
+  syncError?: string;
+}
+
+export interface ChatApiResponse {
+  reply: string;
+  model: string;
+  bookings: ChatBookingCard[];
+  toolTrace: ChatToolTrace[];
+}

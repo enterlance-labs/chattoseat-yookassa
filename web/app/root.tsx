@@ -23,13 +23,18 @@ export const links: Route.LinksFunction = () => [
 
 export async function loader({ request }: Route.LoaderArgs) {
   const profileId = profileFromUrl(new URL(request.url));
+  const publicApiUrl =
+    process.env.PUBLIC_API_URL?.trim().replace(/\/+$/, "") ?? "";
   const headers = { "Cache-Control": "private, no-store" };
   try {
     const [profiles, catalog] = await Promise.all([
       serverApi<ProfileSummary[]>("/profiles"),
       serverApi<Catalog>(`/events?profileId=${encodeURIComponent(profileId)}`),
     ]);
-    return data({ profileId, profiles, catalog, error: null }, { headers });
+    return data(
+      { profileId, profiles, catalog, publicApiUrl, error: null },
+      { headers },
+    );
   } catch (error) {
     if (error instanceof ApiError && error.status === 404)
       throw new Response(error.message, { status: 404 });
@@ -38,6 +43,7 @@ export async function loader({ request }: Route.LoaderArgs) {
         profileId,
         profiles: [] as ProfileSummary[],
         catalog: null,
+        publicApiUrl,
         error: error instanceof Error ? error.message : "API недоступен.",
       },
       { headers },
