@@ -1,0 +1,41 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// needs_check — результат создания платежа неизвестен (таймаут MCP).
+// Платёж не создаётся повторно, пока сверка не найдёт или не исключит прежний.
+enum BookingStatus {
+  awaiting_payment
+  needs_check
+  paid
+  canceled
+  expired
+}
+
+// Каталог мероприятий живёт в конфигурации профиля, поэтому eventId без внешнего ключа.
+// API проверяет принадлежность события профилю перед записью.
+model Booking {
+  id            String        @id @default(uuid())
+  profileId     String        @map("profile_id")
+  eventId       String        @map("event_id")
+  seats         Int
+  amountKopecks Int           @map("amount_kopecks")
+  status        BookingStatus @default(awaiting_payment)
+  requestKey    String        @map("request_key")
+  contact       String?
+  paymentId     String?       @unique @map("payment_id")
+  paymentUrl    String?       @map("payment_url")
+  paymentStatus String?       @map("payment_status")
+  holdUntil     DateTime?     @map("hold_until") @db.Timestamptz
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([profileId, requestKey])
+  @@index([profileId, eventId])
+  @@map("bookings")
+}

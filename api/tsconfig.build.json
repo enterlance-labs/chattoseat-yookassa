@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    // Файл инкрементальной сборки обязан лежать ВНУТРИ outDir. nest-cli стирает
+    // dist перед каждой сборкой (deleteOutDir), и если buildinfo переживает эту
+    // чистку, tsc на втором прогоне решает, что эмитить нечего, выходит с кодом 0
+    // и оставляет dist несуществующим.
+    "tsBuildInfoFile": "./dist/tsconfig.build.tsbuildinfo"
+  },
+  "include": ["src"],
+  "exclude": ["node_modules", "test", "dist", "**/*spec.ts"]
+}

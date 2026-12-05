@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "rootDir": ".",
+    "ignoreDeprecations": "6.0",
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "declaration": true,
+    "removeComments": true,
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "allowSyntheticDefaultImports": true,
+    "target": "ES2023",
+    "sourceMap": true,
+    "outDir": "./dist",
+    "incremental": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "strictPropertyInitialization": false,
+    "types": ["node", "jest"]
+  },
+  "ts-node": {
+    // Без этого ts-node строит программу только из файлов, реально
+    // достижимых через require() от точки входа, — глобальная аугментация
+    // Express.Request в src/types/express.d.ts (её никто не импортирует,
+    // только объявляет) в такую программу не попадает, и `ts-node
+    // scripts/export-openapi.ts` падает на request.user с TS2339, хотя
+    // `tsc -p` и ts-jest (которые строят программу из всего проекта) те же
+    // файлы компилируют чисто. files: true — как tsc -p, весь проект сразу.
+    "files": true
+  }
+}

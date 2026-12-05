@@ -1,0 +1,58 @@
+{
+  "id": "dvizh",
+  "brand": {
+    "name": "DVIZH VDK",
+    "tagline": "Встречи, прогулки и вечеринки сообщества во Владивостоке",
+    "logoUrl": "/brands/dvizh.svg",
+    "theme": {
+      "primary": "#077dd3",
+      "displayFont": "unbounded",
+      "radius": "0.625rem"
+    }
+  },
+  "payment": {
+    "mcpTokenEnv": "YOOKASSA_MCP_TOKEN_DVIZH",
+    "gatewayId": null,
+    "descriptionTemplate": "DVIZH VDK: {event}, мест {seats}, бронь {bookingId}",
+    "holdMinutes": 30,
+    "refund": { "untilHoursBefore": 48, "percent": 100 }
+  },
+  "events": [
+    {
+      "id": "dvizh-zakat-tokarevsky",
+      "title": "Закат на Токаревском",
+      "startsAt": "2026-12-12T16:30:00+10:00",
+      "venue": "Маяк Токаревского",
+      "summary": "Встречаем закат у маяка, термосы с чаем и фотограф сообщества.",
+      "priceKopecks": 50000,
+      "capacity": 40
+    },
+    {
+      "id": "dvizh-na-russkom",
+      "title": "Движ на Русском",
+      "startsAt": "2026-12-13T12:00:00+10:00",
+      "venue": "Остров Русский, сбор у кампуса ДВФУ",
+      "summary": "Пешая прогулка по зимнему острову с гидом и обедом.",
+      "priceKopecks": 120000,
+      "capacity": 25
+    },
+    {
+      "id": "dvizh-kvartirnik",
+      "title": "Камерный квартирник",
+      "startsAt": "2026-12-18T20:00:00+10:00",
+      "venue": "Центр, адрес пришлём после оплаты",
+      "summary": "Акустика и разговоры на небольшой кухне.",
+      "priceKopecks": 90000,
+      "capacity": 3
+    },
+    {
+      "id": "dvizh-new-year-quiz",
+      "title": "Новогодний квиз-движ",
+      "startsAt": "2026-12-19T19:00:00+10:00",
+      "venue": "Бар на Светланской",
+      "summary": "Командный квиз про Владивосток, команды до шести человек.",
+      "priceKopecks": 70000,
+      "capacity": 60
+    }
+  ]
+}

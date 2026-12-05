@@ -1,0 +1,58 @@
+{
+  "id": "studio",
+  "brand": {
+    "name": "Глина и лён",
+    "tagline": "Мастер-классы по керамике и ремёслам в маленьких группах",
+    "logoUrl": "/brands/studio.svg",
+    "theme": {
+      "primary": "#b4532a",
+      "displayFont": "lora",
+      "radius": "0.25rem"
+    }
+  },
+  "payment": {
+    "mcpTokenEnv": "YOOKASSA_MCP_TOKEN_STUDIO",
+    "gatewayId": null,
+    "descriptionTemplate": "Глина и лён: {event}, мест {seats}, бронь {bookingId}",
+    "holdMinutes": 15,
+    "refund": { "untilHoursBefore": 24, "percent": 50 }
+  },
+  "events": [
+    {
+      "id": "studio-wheel-basics",
+      "title": "Гончарный круг для начинающих",
+      "startsAt": "2026-12-12T11:00:00+10:00",
+      "venue": "Студия на Алеутской",
+      "summary": "Центровка, первая чаша и обжиг. Глина и фартук включены.",
+      "priceKopecks": 250000,
+      "capacity": 8
+    },
+    {
+      "id": "studio-soy-candles",
+      "title": "Свечи из соевого воска",
+      "startsAt": "2026-12-13T15:00:00+10:00",
+      "venue": "Студия на Алеутской",
+      "summary": "Две свечи в керамике, ароматы на выбор.",
+      "priceKopecks": 180000,
+      "capacity": 10
+    },
+    {
+      "id": "studio-clay-ornaments",
+      "title": "Ёлочные игрушки из глины",
+      "startsAt": "2026-12-19T12:00:00+10:00",
+      "venue": "Студия на Алеутской",
+      "summary": "Лепка и роспись шести игрушек, забрать можно через неделю.",
+      "priceKopecks": 220000,
+      "capacity": 6
+    },
+    {
+      "id": "studio-frame-weaving",
+      "title": "Ткачество на раме",
+      "startsAt": "2026-12-20T14:00:00+10:00",
+      "venue": "Студия на Алеутской",
+      "summary": "Небольшое панно из льна и шерсти, рама остаётся у вас.",
+      "priceKopecks": 200000,
+      "capacity": 4
+    }
+  ]
+}
