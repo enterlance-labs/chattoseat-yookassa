@@ -12,18 +12,19 @@ export class AdminBookingsController {
     private readonly bookings: BookingsService,
   ) {}
 
+  // Статусы неоплаченных броней сверяются через get_payment тем же методом,
+  // что и в клиентском сценарии: в счётчик оплат попадает только succeeded.
   @Get()
   async list(@Query() { profileId }: ProfileQuery) {
     const profile = this.profiles.get(profileId);
-    const bookings = await this.bookings.forProfile(profile.id);
-    const titles = new Map(profile.events.map((event) => [event.id, event.title]));
+    const bookings = await this.bookings.syncOpen(
+      profile,
+      await this.bookings.forProfile(profile.id),
+    );
     return {
       profile: { id: profile.id, name: profile.brand.name },
       events: summarize(profile.events, bookings, new Date()),
-      bookings: bookings.map((booking) => ({
-        ...booking,
-        eventTitle: titles.get(booking.eventId) ?? booking.eventId,
-      })),
+      bookings: bookings.map((booking) => this.bookings.view(profile, booking)),
     };
   }
 }

@@ -16,10 +16,14 @@
     "start": "nest start",
     "start:dev": "nest start --watch",
     "start:prod": "node dist/main",
-    "lint": "oxlint src/",
-    "test": "jest"
+    "lint": "oxlint src/ scripts/",
+    "test": "jest",
+    "mcp:fake": "bun scripts/fake-mcp.ts",
+    "mcp:tools": "bun scripts/mcp-tools.ts",
+    "typecheck": "prisma generate && tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@nestjs/common": "^11.0.0",
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
@@ -48,7 +52,8 @@
     "ts-loader": "^9.5.0",
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
-    "typescript": "^6.0.2"
+    "typescript": "^6.0.2",
+    "zod": "^4"
   },
   "jest": {
     "moduleFileExtensions": [
