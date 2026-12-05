@@ -37,8 +37,9 @@ const UUID_PATTERN =
 const TOOL_LABELS: Record<string, { label: string; mcpAction?: string }> = {
   list_events: { label: 'Каталог и остатки мест' },
   create_booking: { label: 'Резерв мест и счёт ЮKassa', mcpAction: 'create_payment' },
-  check_booking: { label: 'Сверка оплаты ЮKassa', mcpAction: 'get_payment' },
-  cancel_booking: { label: 'Проверка отмены / возврата' },
+  check_booking_payment: { label: 'Сверка оплаты ЮKassa', mcpAction: 'get_payment' },
+  preview_booking_cancellation: { label: 'Расчёт условий отмены' },
+  confirm_booking_cancellation: { label: 'Отмена / заявка на возврат' },
 };
 
 function formatLocalDate(iso: string): string {
@@ -103,90 +104,105 @@ function compactBooking(booking: BookingView) {
   };
 }
 
-export const CHAT_TOOLS: ToolDeclaration[] = [
-  {
-    name: 'list_events',
-    description:
-      'Возвращает актуальный каталог мероприятий выбранной площадки с точными ценами в рублях, датами и свободными местами (seatsLeft), а также правила резерва и возврата. Вызывай перед подбором, ответом на вопросы о ценах/расписании или при поиске альтернатив.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {
-        minSeats: {
-          type: 'INTEGER',
-          description: 'Необязательно: желаемое число мест для подсветки подходящих вариантов.',
-        },
-        maxPriceRub: {
-          type: 'INTEGER',
-          description: 'Необязательно: максимальный бюджет в рублях за одно место.',
-        },
-      },
-    },
-  },
-  {
-    name: 'create_booking',
-    description:
-      'Резервирует места в БД и создаёт платёж в ЮKassa через MCP (create_payment). КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО вызывать без предварительного показа покупателю события, даты, числа мест и итоговой суммы и без его явного согласия в последнем сообщении. Сумму и профиль рассчитывает сервер.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {
-        eventId: {
-          type: 'STRING',
-          description: 'Точный id мероприятия из ответа list_events. Не выдумывай.',
-        },
-        seats: {
-          type: 'INTEGER',
-          description: `Количество мест (целое число от 1 до ${MAX_SEATS_PER_BOOKING}).`,
-        },
-        confirmedByCustomer: {
-          type: 'BOOLEAN',
-          description:
-            'Ставь true ТОЛЬКО если покупатель явно подтвердил предложенное событие, число мест и сумму.',
-        },
-        contact: {
-          type: 'STRING',
-          description: 'Необязательно: имя, телефон или Telegram покупателя, если он их указал.',
-        },
-      },
-      required: ['eventId', 'seats', 'confirmedByCustomer'],
-    },
-  },
-  {
-    name: 'check_booking',
-    description:
-      'Сверяет статус существующей брони с ЮKassa через MCP (get_payment / get_payments) и возвращает сохранённую ссылку на оплату без создания новой брони. Вызывай на вопросы «я оплатил?», «какой статус?», «пришли ссылку ещё раз». НЕ передавай bookingId, если покупатель явно не назвал UUID — сервер сам проверит последнюю бронь текущей сессии.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {
-        bookingId: {
-          type: 'STRING',
-          description:
-            'Опционально: UUID брони, ТОЛЬКО если покупатель явно указал его в сообщении. Иначе оставь пустым.',
+// Динамическая сборка схем инструментов под выбранный профиль:
+// enum для eventId физически не даёт даже слабой локальной модели передать название вместо ID.
+export function buildChatTools(profile: Profile): ToolDeclaration[] {
+  const eventIds = profile.events.map((e) => e.id);
+  return [
+    {
+      name: 'list_events',
+      description:
+        '[READ-ONLY] Возвращает актуальный каталог мероприятий площадки с ценами в рублях, датами и свободными местами (seatsLeft), а также правила резерва и возврата. Вызывай перед подбором, ответом о расписании/ценах или поиском альтернатив.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          minSeats: {
+            type: 'INTEGER',
+            minimum: 1,
+            maximum: MAX_SEATS_PER_BOOKING,
+            description: 'Необязательно: нужное количество мест для подсветки подходящих событий.',
+          },
+          maxPriceRub: {
+            type: 'INTEGER',
+            minimum: 1,
+            description: 'Необязательно: максимальный бюджет в рублях за одно место.',
+          },
         },
       },
     },
-  },
-  {
-    name: 'cancel_booking',
-    description:
-      'Проверяет условия отмены и возврата по правилам площадки. При confirmedByCustomer=false только рассчитывает условия для согласования с клиентом. При confirmedByCustomer=true снимает неоплаченный резерв, а для оплаченной брони создаёт заявку на возврат, которую подтверждает администратор в /admin. НЕ передавай bookingId, если покупатель явно не назвал UUID.',
-    parameters: {
-      type: 'OBJECT',
-      properties: {
-        bookingId: {
-          type: 'STRING',
-          description:
-            'Опционально: UUID брони, ТОЛЬКО если покупатель явно указал его в сообщении. Иначе оставь пустым.',
+    {
+      name: 'create_booking',
+      description:
+        '[WRITE — ТОЛЬКО ПОСЛЕ ЯВНОГО СОГЛАСИЯ] Резервирует места в БД и создаёт платёж ЮKassa через MCP (create_payment). ЗАПРЕЩЕНО вызывать до того, как ты показал покупателю сводку (мероприятие, дату, число мест, итоговую сумму) и получил его явное «да/бронируй» в следующем сообщении. Сумму и профиль считает сервер.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          eventId: {
+            type: 'STRING',
+            enum: eventIds,
+            description: 'Точный идентификатор мероприятия из списка допустимых значений профиля.',
+          },
+          seats: {
+            type: 'INTEGER',
+            minimum: 1,
+            maximum: MAX_SEATS_PER_BOOKING,
+            description: `Целое число мест от 1 до ${MAX_SEATS_PER_BOOKING}.`,
+          },
+          contact: {
+            type: 'STRING',
+            description: 'Необязательно: имя, телефон или Telegram покупателя, если он их сообщил.',
+          },
         },
-        confirmedByCustomer: {
-          type: 'BOOLEAN',
-          description:
-            'false — рассчитать условия отмены и возврата; true — выполнить отмену или подать заявку на возврат после явного согласия покупателя.',
+        required: ['eventId', 'seats'],
+      },
+    },
+    {
+      name: 'check_booking_payment',
+      description:
+        '[READ-ONLY] Сверяет статус оплаты существующей брони с ЮKassa через MCP (get_payment / get_payments) и возвращает сохранённую ссылку на оплату без создания новой брони. НЕ передавай bookingId, если покупатель явно не назвал UUID — сервер сам проверит последнюю бронь текущей сессии.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          bookingId: {
+            type: 'STRING',
+            description:
+              'Опционально: UUID брони, ТОЛЬКО если покупатель явно указал его в тексте. Иначе оставь пустым.',
+          },
         },
       },
-      required: ['confirmedByCustomer'],
     },
-  },
-];
+    {
+      name: 'preview_booking_cancellation',
+      description:
+        '[READ-ONLY] Безопасно проверяет статус брони и рассчитывает условия отмены и сумму возврата по правилам площадки без изменения данных. Вызывай первым шагом, когда покупатель просит отменить бронь или спрашивает условия возврата.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          bookingId: {
+            type: 'STRING',
+            description:
+              'Опционально: UUID брони, ТОЛЬКО если покупатель явно указал его в тексте. Иначе оставь пустым.',
+          },
+        },
+      },
+    },
+    {
+      name: 'confirm_booking_cancellation',
+      description:
+        '[WRITE — ТОЛЬКО ПОСЛЕ ЯВНОГО СОГЛАСИЯ] Выполняет отмену после того, как покупатель ознакомился с условиями из preview_booking_cancellation и явно подтвердил отмену. Для неоплаченной брони снимает резерв мест; для оплаченной создаёт заявку на возврат, которую подтверждает администратор в /admin.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          bookingId: {
+            type: 'STRING',
+            description:
+              'Опционально: UUID брони, ТОЛЬКО если покупатель явно указал его в тексте. Иначе оставь пустым.',
+          },
+        },
+      },
+    },
+  ];
+}
 
 @Injectable()
 export class ChatToolsService {
@@ -212,16 +228,27 @@ export class ChatToolsService {
         case 'create_booking':
           result = await this.createBooking(call.args, ctx);
           break;
+        case 'check_booking_payment':
         case 'check_booking':
           result = await this.checkBooking(call.args, ctx);
           break;
+        case 'preview_booking_cancellation':
+          result = await this.cancelBooking(call.args, ctx, false);
+          break;
+        case 'confirm_booking_cancellation':
+          result = await this.cancelBooking(call.args, ctx, true);
+          break;
         case 'cancel_booking':
-          result = await this.cancelBooking(call.args, ctx);
+          result = await this.cancelBooking(
+            call.args,
+            ctx,
+            call.args.confirmedByCustomer === true,
+          );
           break;
         default:
           result = {
             ok: false,
-            instruction: `Инструмент ${call.name} не существует. Используй только list_events, create_booking, check_booking или cancel_booking.`,
+            instruction: `Инструмент ${call.name} не существует. Используй только list_events, create_booking, check_booking_payment, preview_booking_cancellation или confirm_booking_cancellation.`,
           };
       }
       ctx.trace.push({
@@ -232,7 +259,9 @@ export class ChatToolsService {
       });
       return result;
     } catch (error) {
-      this.logger.warn(`Tool ${call.name} failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      this.logger.warn(
+        `Tool ${call.name} failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`,
+      );
       ctx.trace.push({
         tool: call.name,
         label: meta.label,
@@ -303,7 +332,6 @@ export class ChatToolsService {
   ): Promise<Record<string, unknown>> {
     const eventId = asString(args.eventId);
     const seats = asInteger(args.seats);
-    const confirmed = args.confirmedByCustomer === true;
     const contact = asString(args.contact);
 
     if (!eventId || !seats || seats < 1 || seats > MAX_SEATS_PER_BOOKING) {
@@ -313,7 +341,7 @@ export class ChatToolsService {
       };
     }
 
-    if (!confirmed || !hasPriorAssistantMessage(ctx.messages)) {
+    if (!hasPriorAssistantMessage(ctx.messages)) {
       return {
         ok: false,
         actionRequired: 'ask_confirmation',
@@ -340,7 +368,7 @@ export class ChatToolsService {
           ok: true,
           booking: compactBooking(booking),
           instruction:
-            'Места зарезервированы, но ответ MCP ЮKassa задержался (статус needs_check). НЕ создавай новую бронь! Сообщи номер брони и предложи проверить статус через check_booking чуть позже.',
+            'Места зарезервированы, но ответ MCP ЮKassa задержался (статус needs_check). НЕ создавай новую бронь! Сообщи номер брони и предложи проверить статус через минуту.',
         };
       }
 
@@ -450,9 +478,10 @@ export class ChatToolsService {
         awaiting_payment:
           'Бронь ещё ждёт оплаты. Передай сохранённую ссылку paymentUrl. Новую бронь НЕ создавай.',
         needs_check:
-          'Результат платежа ещё сверяется с ЮKassa через get_payments. Места удерживаются, новую бронь НЕ создавай.',
+          'Результат платежа ещё сверяется с ЮKassa. Места удерживаются, новую бронь НЕ создавай.',
         canceled: 'Бронь отменена, резерв мест снят.',
-        expired: 'Срок удержания брони истёк, места освобождены. При желании можно оформить новую запись.',
+        expired:
+          'Срок удержания брони истёк, места освобождены. При желании можно оформить новую запись.',
       };
 
       return {
@@ -476,9 +505,8 @@ export class ChatToolsService {
   private async cancelBooking(
     args: Record<string, unknown>,
     ctx: ToolRunContext,
+    confirmed: boolean,
   ): Promise<Record<string, unknown>> {
-    const confirmed = args.confirmedByCustomer === true;
-
     let booking: BookingView | null;
     try {
       booking = await this.loadBookingByArgOrSession(args, ctx);
@@ -536,8 +564,8 @@ export class ChatToolsService {
         refundPolicy,
         instruction:
           booking.status === 'paid'
-            ? `Бронь оплачена (${rubFromKopecks(booking.amountKopecks)} ₽). По правилу площадки расчётный возврат: ${refundRub} ₽ (${refundPolicy.percent}%). Сообщи условия покупателю, подчеркни, что возврат подтверждает администратор в /admin, и спроси подтверждение на оформление заявки.`
-            : 'Бронь ещё не оплачена. Спроси у покупателя подтверждение, чтобы отменить бронь и снять резерв мест.',
+            ? `Бронь оплачена (${rubFromKopecks(booking.amountKopecks)} ₽). По правилу площадки расчётный возврат: ${refundRub} ₽ (${refundPolicy.percent}%). Сообщи условия покупателю, подчеркни, что возврат подтверждает администратор в /admin, и спроси явное подтверждение на оформление заявки.`
+            : 'Бронь ещё не оплачена. Спроси у покупателя явное подтверждение, чтобы отменить бронь и снять резерв мест.',
       };
     }
 

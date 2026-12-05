@@ -7,7 +7,7 @@ import type { ProfilesService } from '../profiles/profiles.service';
 jest.mock('../bookings/bookings.service', () => ({ BookingsService: class {} }));
 jest.mock('../prisma/prisma.service', () => ({ PrismaService: class {} }));
 
-import { ChatToolsService, type ToolRunContext } from './chat-tools.service';
+import { buildChatTools, ChatToolsService, type ToolRunContext } from './chat-tools.service';
 
 const profile: Profile = {
   id: 'dvizh',
@@ -64,6 +64,15 @@ function makeContext(overrides: Partial<ToolRunContext> = {}): ToolRunContext {
 }
 
 describe('ChatToolsService', () => {
+  it('restricts create_booking eventId schema to exact profile event IDs via enum', () => {
+    const tools = buildChatTools(profile);
+    const createTool = tools.find((t) => t.name === 'create_booking');
+    expect(createTool?.parameters.properties?.eventId?.enum).toEqual([
+      'dvizh-kvartirnik',
+      'dvizh-quiz',
+    ]);
+  });
+
   it('blocks create_booking on first turn before assistant showed summary', async () => {
     const create = jest.fn();
     const service = new ChatToolsService(
@@ -78,7 +87,7 @@ describe('ChatToolsService', () => {
     const result = await service.execute(
       {
         name: 'create_booking',
-        args: { eventId: 'dvizh-kvartirnik', seats: 2, confirmedByCustomer: true },
+        args: { eventId: 'dvizh-kvartirnik', seats: 2 },
       },
       ctx,
     );
@@ -112,17 +121,11 @@ describe('ChatToolsService', () => {
     const ctx = makeContext();
 
     const first = await service.execute(
-      {
-        name: 'create_booking',
-        args: { eventId: 'dvizh-kvartirnik', seats: 2, confirmedByCustomer: true },
-      },
+      { name: 'create_booking', args: { eventId: 'dvizh-kvartirnik', seats: 2 } },
       ctx,
     );
     const second = await service.execute(
-      {
-        name: 'create_booking',
-        args: { eventId: 'dvizh-kvartirnik', seats: 2, confirmedByCustomer: true },
-      },
+      { name: 'create_booking', args: { eventId: 'dvizh-kvartirnik', seats: 2 } },
       ctx,
     );
 
@@ -134,7 +137,9 @@ describe('ChatToolsService', () => {
   });
 
   it('returns alternatives when seats are not enough', async () => {
-    const create = jest.fn().mockRejectedValue(new ConflictException('Недостаточно мест: свободно 3, запрошено 4'));
+    const create = jest
+      .fn()
+      .mockRejectedValue(new ConflictException('Недостаточно мест: свободно 3, запрошено 4'));
     const service = new ChatToolsService(
       {} as ProfilesService,
       { create, forProfile: jest.fn().mockResolvedValue([]) } as unknown as BookingsService,
@@ -143,10 +148,7 @@ describe('ChatToolsService', () => {
     const ctx = makeContext();
 
     const result = await service.execute(
-      {
-        name: 'create_booking',
-        args: { eventId: 'dvizh-kvartirnik', seats: 4, confirmedByCustomer: true },
-      },
+      { name: 'create_booking', args: { eventId: 'dvizh-kvartirnik', seats: 4 } },
       ctx,
     );
 
@@ -155,7 +157,7 @@ describe('ChatToolsService', () => {
     expect((result.alternatives as { id: string }[]).map((a) => a.id)).toEqual(['dvizh-quiz']);
   });
 
-  it('creates refund request marker for paid booking instead of auto-refunding', async () => {
+  it('previews cancellation without mutating DB and creates refund request on confirm', async () => {
     const paidBooking: BookingView = {
       id: '22222222-2222-4222-8222-222222222222',
       profileId: 'dvizh',
@@ -178,13 +180,20 @@ describe('ChatToolsService', () => {
     );
     const ctx = makeContext({ knownBookingIds: [paidBooking.id] });
 
-    const result = await service.execute(
-      { name: 'cancel_booking', args: { confirmedByCustomer: true } },
+    const preview = await service.execute(
+      { name: 'preview_booking_cancellation', args: {} },
       ctx,
     );
+    expect(preview.ok).toBe(true);
+    expect(preview.previewOnly).toBe(true);
+    expect(update).not.toHaveBeenCalled();
 
-    expect(result.ok).toBe(true);
-    expect(result.refundRequestCreated).toBe(true);
+    const confirmed = await service.execute(
+      { name: 'confirm_booking_cancellation', args: {} },
+      ctx,
+    );
+    expect(confirmed.ok).toBe(true);
+    expect(confirmed.refundRequestCreated).toBe(true);
     expect(update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: paidBooking.id },
@@ -193,7 +202,7 @@ describe('ChatToolsService', () => {
     );
   });
 
-  it('recovers when model passes paymentId instead of bookingId to check_booking', async () => {
+  it('recovers when model passes paymentId instead of bookingId to check_booking_payment', async () => {
     const bookingId = '33333333-3333-4333-8333-333333333333';
     const paymentId = '44444444-4444-4444-8444-444444444444';
     const view: BookingView = {
@@ -223,7 +232,7 @@ describe('ChatToolsService', () => {
     const ctx = makeContext({ knownBookingIds: [bookingId] });
 
     const result = await service.execute(
-      { name: 'check_booking', args: { bookingId: paymentId } },
+      { name: 'check_booking_payment', args: { bookingId: paymentId } },
       ctx,
     );
 

@@ -32,7 +32,7 @@ interface GeminiResponse {
 interface OpenAiToolCall {
   id: string;
   type: 'function';
-  function: { name: string; arguments: string };
+  function: { name: string; arguments?: string | null };
 }
 
 interface OpenAiMessage {
@@ -69,6 +69,9 @@ function thinkingConfigFor(model: string): Record<string, unknown> | undefined {
 function toJsonSchema(schema: ToolParameterSchema): Record<string, unknown> {
   const out: Record<string, unknown> = { type: schema.type.toLowerCase() };
   if (schema.description) out.description = schema.description;
+  if (schema.enum?.length) out.enum = schema.enum;
+  if (typeof schema.minimum === 'number') out.minimum = schema.minimum;
+  if (typeof schema.maximum === 'number') out.maximum = schema.maximum;
   if (schema.properties) {
     out.properties = Object.fromEntries(
       Object.entries(schema.properties).map(([k, v]) => [k, toJsonSchema(v)]),
@@ -78,7 +81,21 @@ function toJsonSchema(schema: ToolParameterSchema): Record<string, unknown> {
   return out;
 }
 
-function safeJsonParse(raw: string): Record<string, unknown> {
+function toGeminiSchema(schema: ToolParameterSchema): Record<string, unknown> {
+  const out: Record<string, unknown> = { type: schema.type };
+  if (schema.description) out.description = schema.description;
+  if (schema.enum?.length) out.enum = schema.enum;
+  if (schema.properties) {
+    out.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([k, v]) => [k, toGeminiSchema(v)]),
+    );
+  }
+  if (schema.required?.length) out.required = schema.required;
+  return out;
+}
+
+function safeJsonParse(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
   try {
     const parsed = JSON.parse(raw) as unknown;
     return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
@@ -87,6 +104,11 @@ function safeJsonParse(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+function callFingerprint(name: string, args: Record<string, unknown>): string {
+  const keys = Object.keys(args).sort();
+  return `${name}:${JSON.stringify(args, keys)}`;
 }
 
 @Injectable()
@@ -155,6 +177,7 @@ export class GeminiLlmService implements LlmProvider {
     }));
 
     let usedModel = config.model;
+    const seenCalls = new Set<string>();
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       const response = await this.callOpenAi(config, messages, tools);
@@ -179,11 +202,20 @@ export class GeminiLlmService implements LlmProvider {
       });
 
       for (const call of calls) {
-        const output = await input.executeTool({
-          id: call.id,
-          name: call.function.name,
-          args: safeJsonParse(call.function.arguments),
-        });
+        const args = safeJsonParse(call.function.arguments);
+        const fingerprint = callFingerprint(call.function.name, args);
+        const output = seenCalls.has(fingerprint)
+          ? {
+              ok: false,
+              instruction:
+                'Ты уже вызывал этот инструмент с теми же параметрами в этом ходу. Не повторяй вызов — используй уже полученный результат и ответь покупателю текстом.',
+            }
+          : await input.executeTool({
+              id: call.id,
+              name: call.function.name,
+              args,
+            });
+        seenCalls.add(fingerprint);
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -246,6 +278,7 @@ export class GeminiLlmService implements LlmProvider {
     }));
 
     let activeModel = config.model;
+    const seenCalls = new Set<string>();
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       const { parts, usedModel } = await this.generateWithFallback(
@@ -281,11 +314,20 @@ export class GeminiLlmService implements LlmProvider {
       const responseParts: GeminiPart[] = [];
       for (const part of calls) {
         const call = part.functionCall;
-        const output = await input.executeTool({
-          id: call.id,
-          name: call.name,
-          args: call.args ?? {},
-        });
+        const args = call.args ?? {};
+        const fingerprint = callFingerprint(call.name, args);
+        const output = seenCalls.has(fingerprint)
+          ? {
+              ok: false,
+              instruction:
+                'Ты уже вызывал этот инструмент с теми же параметрами в этом ходу. Не повторяй вызов — используй уже полученный результат и ответь покупателю текстом.',
+            }
+          : await input.executeTool({
+              id: call.id,
+              name: call.name,
+              args,
+            });
+        seenCalls.add(fingerprint);
         responseParts.push({
           functionResponse: {
             ...(call.id ? { id: call.id } : {}),
@@ -348,7 +390,15 @@ export class GeminiLlmService implements LlmProvider {
     const body: Record<string, unknown> = {
       systemInstruction: { parts: [{ text: systemInstruction }] },
       contents,
-      tools: [{ functionDeclarations: tools }],
+      tools: [
+        {
+          functionDeclarations: tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            parameters: toGeminiSchema(t.parameters),
+          })),
+        },
+      ],
       generationConfig: {
         temperature: 0.2,
         ...(thinkingConfig ? { thinkingConfig } : {}),

@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { BookingView } from '../bookings/bookings.service';
 import { ProfilesService } from '../profiles/profiles.service';
 import type { ChatRequestDto } from './chat.dto';
-import { CHAT_TOOLS, ChatToolsService, type ToolTraceItem } from './chat-tools.service';
+import { buildChatTools, ChatToolsService, type ToolTraceItem } from './chat-tools.service';
 import { CHAT_LLM_PROVIDER, type LlmProvider } from './llm.types';
 import { buildSystemPrompt } from './system-prompt';
 
@@ -26,21 +26,22 @@ export class ChatService {
     const now = new Date();
     const touchedBookings = new Map<string, BookingView>();
     const trace: ToolTraceItem[] = [];
+    const knownBookingIds = input.knownBookingIds ?? [];
 
     const context = {
       profile,
       sessionId: input.sessionId,
       messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
-      knownBookingIds: input.knownBookingIds ?? [],
+      knownBookingIds,
       touchedBookings,
       trace,
       now,
     };
 
     const result = await this.llm.runAgentTurn({
-      systemInstruction: buildSystemPrompt(profile, now),
+      systemInstruction: buildSystemPrompt(profile, { now, knownBookingIds }),
       messages: context.messages,
-      tools: CHAT_TOOLS,
+      tools: buildChatTools(profile),
       executeTool: (call) => this.tools.execute(call, context),
     });
 

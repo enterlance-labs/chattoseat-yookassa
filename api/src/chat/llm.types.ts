@@ -1,6 +1,9 @@
 export interface ToolParameterSchema {
   type: 'STRING' | 'INTEGER' | 'BOOLEAN' | 'OBJECT';
   description?: string;
+  enum?: string[];
+  minimum?: number;
+  maximum?: number;
   properties?: Record<string, ToolParameterSchema>;
   required?: string[];
 }
