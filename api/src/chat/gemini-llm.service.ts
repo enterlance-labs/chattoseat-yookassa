@@ -4,7 +4,13 @@ import {
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import type { LlmProvider, LlmStepInput, LlmStepResult, ToolDeclaration } from './llm.types';
+import type {
+  LlmProvider,
+  LlmStepInput,
+  LlmStepResult,
+  ToolDeclaration,
+  ToolParameterSchema,
+} from './llm.types';
 
 interface GeminiPart {
   text?: string;
@@ -23,14 +29,35 @@ interface GeminiResponse {
   candidates?: { content?: { parts?: GeminiPart[] } }[];
 }
 
-const DEFAULT_MODEL = 'gemini-3.5-flash';
-const FALLBACK_MODELS = [
+interface OpenAiToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
+interface OpenAiMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_calls?: OpenAiToolCall[];
+  tool_call_id?: string;
+  name?: string;
+}
+
+interface OpenAiResponse {
+  model?: string;
+  choices?: { message?: OpenAiMessage }[];
+}
+
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash';
+const GEMINI_FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemini-flash-latest',
 ];
 const MAX_TOOL_ROUNDS = 5;
-const REQUEST_TIMEOUT_MS = 18_000;
+const REQUEST_TIMEOUT_MS = 20_000;
+const EMPTY_REPLY_FALLBACK =
+  'Уточните, пожалуйста, на какое мероприятие и сколько мест вы хотите записаться.';
 
 function thinkingConfigFor(model: string): Record<string, unknown> | undefined {
   if (model.includes('3.5-flash') || model.includes('2.5-flash')) {
@@ -39,37 +66,191 @@ function thinkingConfigFor(model: string): Record<string, unknown> | undefined {
   return undefined;
 }
 
+function toJsonSchema(schema: ToolParameterSchema): Record<string, unknown> {
+  const out: Record<string, unknown> = { type: schema.type.toLowerCase() };
+  if (schema.description) out.description = schema.description;
+  if (schema.properties) {
+    out.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([k, v]) => [k, toJsonSchema(v)]),
+    );
+  }
+  if (schema.required?.length) out.required = schema.required;
+  return out;
+}
+
+function safeJsonParse(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 @Injectable()
 export class GeminiLlmService implements LlmProvider {
   private readonly logger = new Logger(GeminiLlmService.name);
 
-  private config() {
-    const apiKey = (process.env.LLM_API_KEY ?? process.env.GEMINI_API_KEY)?.trim();
+  // Если LLM_BASE_URL указывает не на Google (например, локальная Ollama
+  // http://localhost:11434/v1, LM Studio или OpenRouter), используем стандартный
+  // OpenAI-совместимый /chat/completions. Иначе — нативный Gemini :generateContent.
+  private resolveMode() {
+    const baseUrl = process.env.LLM_BASE_URL?.trim().replace(/\/+$/, '') || '';
+    const useOpenAiCompat =
+      Boolean(baseUrl) && !baseUrl.includes('generativelanguage.googleapis.com');
+    const apiKey = (process.env.LLM_API_KEY ?? process.env.GEMINI_API_KEY)?.trim() || '';
+    const model = process.env.LLM_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+
+    if (useOpenAiCompat) {
+      return {
+        kind: 'openai' as const,
+        baseUrl,
+        apiKey: apiKey || 'local-llm',
+        model,
+      };
+    }
+
     if (!apiKey) {
       throw new ServiceUnavailableException(
-        'Не задан ключ языковой модели: укажите LLM_API_KEY в окружении сервера',
+        'Не задан ключ языковой модели: укажите LLM_API_KEY (или LLM_BASE_URL для локальной модели)',
       );
     }
-    const primaryModel = process.env.LLM_MODEL?.trim() || DEFAULT_MODEL;
-    const apiOrigin = (
+
+    const geminiOrigin = (
       process.env.GEMINI_API_ORIGIN?.trim() || 'https://generativelanguage.googleapis.com'
     ).replace(/\/+$/, '');
-    return { apiKey, primaryModel, apiOrigin };
+    return {
+      kind: 'gemini' as const,
+      geminiOrigin,
+      apiKey,
+      model,
+    };
   }
 
   async runAgentTurn(input: LlmStepInput): Promise<LlmStepResult> {
-    const { apiKey, primaryModel, apiOrigin } = this.config();
+    const config = this.resolveMode();
+    if (config.kind === 'openai') {
+      return this.runOpenAiCompatible(config, input);
+    }
+    return this.runGeminiNative(config, input);
+  }
+
+  private async runOpenAiCompatible(
+    config: { baseUrl: string; apiKey: string; model: string },
+    input: LlmStepInput,
+  ): Promise<LlmStepResult> {
+    const messages: OpenAiMessage[] = [
+      { role: 'system', content: input.systemInstruction },
+      ...input.messages.map((m) => ({ role: m.role, content: m.content })),
+    ];
+    const tools = input.tools.map((tool) => ({
+      type: 'function' as const,
+      function: {
+        name: tool.name,
+        description: tool.description,
+        parameters: toJsonSchema(tool.parameters),
+      },
+    }));
+
+    let usedModel = config.model;
+
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      const response = await this.callOpenAi(config, messages, tools);
+      if (response.model) usedModel = response.model;
+      const assistantMsg = response.choices?.[0]?.message;
+      if (!assistantMsg) {
+        throw new BadGatewayException('Языковая модель вернула пустой ответ');
+      }
+
+      const calls = assistantMsg.tool_calls ?? [];
+      if (calls.length === 0) {
+        return {
+          reply: assistantMsg.content?.trim() || EMPTY_REPLY_FALLBACK,
+          model: usedModel,
+        };
+      }
+
+      messages.push({
+        role: 'assistant',
+        content: assistantMsg.content ?? null,
+        tool_calls: calls,
+      });
+
+      for (const call of calls) {
+        const output = await input.executeTool({
+          id: call.id,
+          name: call.function.name,
+          args: safeJsonParse(call.function.arguments),
+        });
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          name: call.function.name,
+          content: JSON.stringify(output),
+        });
+      }
+    }
+
+    return {
+      reply:
+        'Не удалось завершить подбор за несколько шагов. Уточните, пожалуйста, мероприятие и количество мест.',
+      model: usedModel,
+    };
+  }
+
+  private async callOpenAi(
+    config: { baseUrl: string; apiKey: string; model: string },
+    messages: OpenAiMessage[],
+    tools: unknown[],
+  ): Promise<OpenAiResponse> {
+    let response: Response;
+    try {
+      response = await fetch(`${config.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: config.model,
+          temperature: 0.2,
+          messages,
+          tools,
+          tool_choice: 'auto',
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      this.logger.warn(`OpenAI-compatible LLM network error: ${String(error)}`);
+      throw new BadGatewayException('Языковая модель временно недоступна, попробуйте ещё раз');
+    }
+
+    if (!response.ok) {
+      const details = await response.text().catch(() => '');
+      this.logger.warn(`OpenAI-compatible LLM HTTP ${response.status}: ${details.slice(0, 240)}`);
+      throw new BadGatewayException('Ошибка обращения к языковой модели');
+    }
+
+    return (await response.json()) as OpenAiResponse;
+  }
+
+  private async runGeminiNative(
+    config: { geminiOrigin: string; apiKey: string; model: string },
+    input: LlmStepInput,
+  ): Promise<LlmStepResult> {
     const contents: GeminiContent[] = input.messages.map((message) => ({
       role: message.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: message.content }],
     }));
 
-    let activeModel = primaryModel;
+    let activeModel = config.model;
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       const { parts, usedModel } = await this.generateWithFallback(
-        apiOrigin,
-        apiKey,
+        config.geminiOrigin,
+        config.apiKey,
         activeModel,
         input.systemInstruction,
         contents,
@@ -89,7 +270,7 @@ export class GeminiLlmService implements LlmProvider {
           .join('')
           .trim();
         return {
-          reply: reply || 'Уточните, пожалуйста, на какое мероприятие и сколько мест вы хотите записаться.',
+          reply: reply || EMPTY_REPLY_FALLBACK,
           model: activeModel,
         };
       }
@@ -131,7 +312,7 @@ export class GeminiLlmService implements LlmProvider {
     contents: GeminiContent[],
     tools: ToolDeclaration[],
   ): Promise<{ parts: GeminiPart[]; usedModel: string }> {
-    const candidates = [model, ...FALLBACK_MODELS.filter((m) => m !== model)];
+    const candidates = [model, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== model)];
     let lastError: unknown;
 
     for (const candidate of candidates) {

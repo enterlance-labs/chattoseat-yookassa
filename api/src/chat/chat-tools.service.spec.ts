@@ -1,4 +1,4 @@
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import type { BookingsService, BookingView } from '../bookings/bookings.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { Profile } from '../profiles/profile';
@@ -191,5 +191,47 @@ describe('ChatToolsService', () => {
         data: { paymentStatus: expect.stringContaining('заявка на возврат') },
       }),
     );
+  });
+
+  it('recovers when model passes paymentId instead of bookingId to check_booking', async () => {
+    const bookingId = '33333333-3333-4333-8333-333333333333';
+    const paymentId = '44444444-4444-4444-8444-444444444444';
+    const view: BookingView = {
+      id: bookingId,
+      profileId: 'dvizh',
+      eventId: 'dvizh-kvartirnik',
+      eventTitle: 'Камерный квартирник',
+      seats: 3,
+      amountKopecks: 270000,
+      status: 'paid',
+      paymentId,
+      paymentUrl: null,
+      paymentStatus: 'succeeded',
+      holdUntil: null,
+      createdAt: new Date('2026-12-05T10:00:00Z'),
+    };
+    const get = jest.fn().mockImplementation((_p: string, id: string) => {
+      if (id === bookingId) return Promise.resolve(view);
+      return Promise.reject(new NotFoundException('Бронь не найдена'));
+    });
+    const findFirst = jest.fn().mockResolvedValue({ id: bookingId });
+    const service = new ChatToolsService(
+      {} as ProfilesService,
+      { get } as unknown as BookingsService,
+      { booking: { findFirst } } as unknown as PrismaService,
+    );
+    const ctx = makeContext({ knownBookingIds: [bookingId] });
+
+    const result = await service.execute(
+      { name: 'check_booking', args: { bookingId: paymentId } },
+      ctx,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(findFirst).toHaveBeenCalledWith({
+      where: { profileId: 'dvizh', paymentId },
+      select: { id: true },
+    });
+    expect((result.booking as { status: string }).status).toBe('paid');
   });
 });

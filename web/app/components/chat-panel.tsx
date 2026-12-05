@@ -77,12 +77,15 @@ function formatTime(iso: string) {
 function BookingCard({
   booking,
   disabled,
+  awaitingCancelConfirm,
   onAction,
 }: {
   booking: ChatBookingCard;
   disabled: boolean;
+  awaitingCancelConfirm: boolean;
   onAction: (prompt: string) => void;
 }) {
+  const refundRequested = Boolean(booking.paymentStatus?.includes("заявка"));
   return (
     <div className="mt-3 rounded-2xl border border-border bg-background p-4 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -137,21 +140,39 @@ function BookingCard({
             Проверить оплату
           </Button>
         )}
-        {(booking.status === "awaiting_payment" ||
-          booking.status === "paid") && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={disabled}
-            onClick={() =>
-              onAction(`Хочу отменить бронь ${booking.id}, какие условия?`)
-            }
-          >
-            <XCircle className="size-3.5" />
-            Отменить
-          </Button>
-        )}
+        {(booking.status === "awaiting_payment" || booking.status === "paid") &&
+          !refundRequested &&
+          (awaitingCancelConfirm ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={disabled}
+              onClick={() =>
+                onAction(
+                  booking.status === "paid"
+                    ? `Да, подтверждаю отмену брони ${booking.id} и создание заявки на возврат.`
+                    : `Да, подтверждаю отмену брони ${booking.id}.`,
+                )
+              }
+            >
+              <XCircle className="size-3.5" />
+              Подтвердить отмену
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              onClick={() =>
+                onAction(`Хочу отменить бронь ${booking.id}, какие условия?`)
+              }
+            >
+              <XCircle className="size-3.5" />
+              Отменить
+            </Button>
+          ))}
         {booking.status === "paid" && (
           <span className="inline-flex items-center gap-1 text-xs font-medium text-foreground">
             <CheckCircle2 className="size-3.5 text-primary" />
@@ -383,6 +404,11 @@ export function ChatPanel({
                       key={booking.id}
                       booking={booking}
                       disabled={busy}
+                      awaitingCancelConfirm={
+                        /подтвер\w*\s+отмен|отменить\s+брон|заявк\w*\s+на\s+возврат/i.test(
+                          message.content,
+                        )
+                      }
                       onAction={(prompt) => void sendMessage(prompt)}
                     />
                   ))}
