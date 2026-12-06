@@ -19,6 +19,10 @@ import React, {
   useState,
 } from "react";
 import { cn } from "~/lib/utils";
+import {
+  IconArrowBigUpFilled,
+  IconPlayerStopFilled,
+} from "@tabler/icons-react";
 
 export type PromptEffort = {
   id: string;
@@ -69,7 +73,8 @@ const toRgb = (color: string | undefined): RGB => {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 };
 
-const rgba = ([r, g, b]: RGB, alpha: number) => `rgba(${r}, ${g}, ${b}, ${alpha})`;
+const rgba = ([r, g, b]: RGB, alpha: number) =>
+  `rgba(${r}, ${g}, ${b}, ${alpha})`;
 
 export type PromptBoxProps = Omit<
   React.ComponentProps<"div">,
@@ -154,10 +159,10 @@ export function PromptBox({
 
   const progress = useMotionValue(0);
   const tint = useMotionValue(rgba(stops[0], 1));
-  const squeeze = useSpring(
-    useTransform(progress, [0, top || 1], [1, 0.92]),
-    { stiffness: 300, damping: 30 },
-  );
+  const squeeze = useSpring(useTransform(progress, [0, top || 1], [1, 0.92]), {
+    stiffness: 300,
+    damping: 30,
+  });
   const surface = useTransform(progress, (p) => {
     const t = top ? Math.min(Math.max(p / top, 0), 1) : 0;
     return `${(1 - t) * 100}%`;
@@ -397,9 +402,7 @@ export function PromptBox({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0, transition: INSTANT }}
                 transition={
-                  reduced
-                    ? INSTANT
-                    : { duration: 0.2, delay: ghost ? 0.25 : 0 }
+                  reduced ? INSTANT : { duration: 0.2, delay: ghost ? 0.25 : 0 }
                 }
                 className="pointer-events-none absolute inset-x-0 top-0 grid text-[15px] leading-6 text-muted-foreground"
               >
@@ -673,12 +676,9 @@ export function PromptBox({
               )}
             >
               <AnimatePresence initial={false}>
-                <motion.svg
+                <motion.span
                   key={streaming ? "stop" : "send"}
-                  viewBox="0 0 24 24"
-                  width={18}
-                  height={18}
-                  className="col-start-1 row-start-1 block"
+                  className="col-start-1 row-start-1 grid place-items-center"
                   variants={iconVariants}
                   initial="enter"
                   animate="center"
@@ -686,35 +686,21 @@ export function PromptBox({
                   transition={reduced ? INSTANT : SWAP}
                 >
                   {streaming ? (
-                    <motion.rect
-                      x={7}
-                      y={7}
-                      width={10}
-                      height={10}
-                      rx={2.5}
-                      fill="currentColor"
-                      style={{
-                        transformBox: "fill-box",
-                        transformOrigin: "center",
-                      }}
+                    <motion.span
+                      className="grid place-items-center"
                       animate={reduced ? undefined : { scale: [1, 0.8, 1] }}
                       transition={{
                         duration: 1.8,
                         ease: "easeInOut",
                         repeat: Infinity,
                       }}
-                    />
+                    >
+                      <IconPlayerStopFilled size={18} />
+                    </motion.span>
                   ) : (
-                    <path
-                      d="M12 19V5M5.5 11.5L12 5l6.5 6.5"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={2.25}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
+                    <IconArrowBigUpFilled size={18} />
                   )}
-                </motion.svg>
+                </motion.span>
               </AnimatePresence>
             </motion.span>
           </motion.button>

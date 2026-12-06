@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../generated/prisma/client';
 
@@ -9,7 +9,7 @@ import { PrismaClient } from '../generated/prisma/client';
 @Injectable()
 export class PrismaService
   extends PrismaClient
-  implements OnModuleInit, OnModuleDestroy
+  implements OnModuleDestroy
 {
   constructor() {
     super({
@@ -17,9 +17,8 @@ export class PrismaService
     });
   }
 
-  async onModuleInit(): Promise<void> {
-    await this.$connect();
-  }
+  // Prisma connects on the first legacy booking query. The independent finance
+  // demo ledger can start and serve the showroom without a running PostgreSQL.
 
   async onModuleDestroy(): Promise<void> {
     await this.$disconnect();

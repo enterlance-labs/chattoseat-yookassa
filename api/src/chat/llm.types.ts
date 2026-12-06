@@ -1,11 +1,12 @@
 export interface ToolParameterSchema {
-  type: 'STRING' | 'INTEGER' | 'BOOLEAN' | 'OBJECT';
+  type: 'STRING' | 'INTEGER' | 'BOOLEAN' | 'OBJECT' | 'ARRAY';
   description?: string;
   enum?: string[];
   minimum?: number;
   maximum?: number;
   properties?: Record<string, ToolParameterSchema>;
   required?: string[];
+  items?: ToolParameterSchema;
 }
 
 export interface ToolDeclaration {
@@ -25,6 +26,7 @@ export interface LlmStepInput {
   messages: { role: 'user' | 'assistant'; content: string }[];
   tools: ToolDeclaration[];
   executeTool: (call: ToolCallRequest) => Promise<Record<string, unknown>>;
+  requireSubstantiveReply?: boolean;
 }
 
 export interface LlmStepResult {

@@ -137,4 +137,17 @@ describe('GeminiLlmService', () => {
       args: { minSeats: 4 },
     });
   });
+
+  it('rejects empty finance replies and serializes array tool parameters for the real model', async () => {
+    process.env.LLM_BASE_URL = 'http://localhost:11434/v1';
+    const fetchMock = jest.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '' } }] }), { status: 200 }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    await expect(new GeminiLlmService().runAgentTurn({
+      systemInstruction: 'Finance', messages: [{ role: 'user', content: 'Аудит' }], requireSubstantiveReply: true,
+      tools: [{ name: 'prepare_invoices', description: 'Drafts only', parameters: { type: 'OBJECT', properties: { orderIds: { type: 'ARRAY', items: { type: 'STRING' } } } } }],
+      executeTool: async () => ({ ok: true }),
+    })).rejects.toThrow('Языковая модель вернула пустой ответ');
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+    expect(body.tools[0].function.parameters.properties.orderIds).toEqual({ type: 'array', items: { type: 'string' } });
+  });
 });

@@ -24,6 +24,11 @@ export interface PaymentsPage {
   next_cursor?: string;
 }
 
+export interface McpInspectionCredentials {
+  token: string;
+  gatewayId: string | null;
+}
+
 const CALL_TIMEOUT_MS = 20_000;
 const DEFINITE_REJECTIONS = new Set<number>([
   ErrorCode.InvalidParams,
@@ -116,6 +121,50 @@ export class YooKassaMcpService implements OnModuleDestroy {
   async listTools(profile: Profile) {
     const client = await this.client(profile);
     return (await client.listTools()).tools;
+  }
+
+  async inspectConnection(credentials: McpInspectionCredentials): Promise<{ connected: boolean; tools: string[]; message?: string }> {
+    const failure = { connected: false, tools: [] as string[], message: 'Не удалось подключиться к MCP ЮKassa. Проверьте MCP-токен.' };
+    if (!credentials.token) return failure;
+    // Checks use an ephemeral client. The legacy payment client/cache is untouched.
+    const client = new Client({ name: 'paypulse-connection-check', version: '0.1.0' });
+    const abort = new AbortController();
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const headers: Record<string, string> = { Authorization: `Bearer ${credentials.token}` };
+      if (credentials.gatewayId) headers['Mcp-Param-Gateway-Id'] = credentials.gatewayId;
+      const url = new URL(process.env.YOOKASSA_MCP_URL?.trim() || 'https://mcp.yookassa.ru');
+      const transport = new StreamableHTTPClientTransport(url, {
+        requestInit: { headers, redirect: 'error' },
+        fetch: (input, init) => fetch(input, { ...init, signal: abort.signal }),
+        reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
+      });
+      const options = { timeout: 12_000, maxTotalTimeout: 12_000, signal: abort.signal };
+      const operation = (async () => {
+        await client.connect(transport, options);
+        const result = await client.listTools(undefined, options);
+        const tools = [...new Set(result.tools.map((tool) => tool.name).filter((name) =>
+          name.length <= 128 && /^[A-Za-z0-9._-]+$/.test(name) && !name.includes(credentials.token),
+        ))];
+        return { connected: true, tools };
+      })();
+      const timeout = new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => { abort.abort(); reject(new Error('Connection check timed out')); }, 12_000);
+      });
+      return await Promise.race([operation, timeout]);
+    } catch {
+      // Upstream errors can echo Authorization values; never log or return them.
+      return failure;
+    } finally {
+      clearTimeout(deadline);
+      abort.abort();
+      let cleanupDeadline: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.resolve().then(() => client.close()).catch(() => undefined),
+        new Promise<void>((done) => { cleanupDeadline = setTimeout(done, 500); }),
+      ]);
+      clearTimeout(cleanupDeadline);
+    }
   }
 
   async createPayment(

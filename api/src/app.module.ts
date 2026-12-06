@@ -6,16 +6,13 @@ import { CatalogController } from './catalog/catalog.controller';
 import { ChatController } from './chat/chat.controller';
 import { ChatService } from './chat/chat.service';
 import { ChatToolsService } from './chat/chat-tools.service';
-import { GeminiLlmService } from './chat/gemini-llm.service';
-import { CHAT_LLM_PROVIDER } from './chat/llm.types';
 import { EnvModule } from './config/env.module';
+import { FinanceModule } from './finance/finance.module';
 import { HealthController } from './health/health.controller';
 import { PrismaModule } from './prisma/prisma.module';
-import { ProfilesService } from './profiles/profiles.service';
-import { YooKassaMcpService } from './yookassa/yookassa-mcp.service';
 
 @Module({
-  imports: [EnvModule, PrismaModule],
+  imports: [EnvModule, PrismaModule, FinanceModule],
   controllers: [
     HealthController,
     CatalogController,
@@ -24,12 +21,9 @@ import { YooKassaMcpService } from './yookassa/yookassa-mcp.service';
     ChatController,
   ],
   providers: [
-    ProfilesService,
     BookingsService,
-    YooKassaMcpService,
     ChatToolsService,
     ChatService,
-    { provide: CHAT_LLM_PROVIDER, useClass: GeminiLlmService },
   ],
 })
 export class AppModule {}

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "chattoseat-yookassa-api",
+      "name": "paypulse-mcp-api",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.2",
         "@nestjs/common": "^11.0.0",

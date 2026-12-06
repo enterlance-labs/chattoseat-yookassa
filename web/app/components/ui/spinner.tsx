@@ -1,4 +1,4 @@
-import { LoaderCircle } from "lucide-react";
+import { IconFidgetSpinnerFilled as LoaderCircle } from "@tabler/icons-react";
 import { cn } from "cn";
 
 export function Spinner({

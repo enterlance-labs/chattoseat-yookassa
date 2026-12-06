@@ -72,6 +72,7 @@ function toJsonSchema(schema: ToolParameterSchema): Record<string, unknown> {
   if (schema.enum?.length) out.enum = schema.enum;
   if (typeof schema.minimum === 'number') out.minimum = schema.minimum;
   if (typeof schema.maximum === 'number') out.maximum = schema.maximum;
+  if (schema.items) out.items = toJsonSchema(schema.items);
   if (schema.properties) {
     out.properties = Object.fromEntries(
       Object.entries(schema.properties).map(([k, v]) => [k, toJsonSchema(v)]),
@@ -85,6 +86,9 @@ function toGeminiSchema(schema: ToolParameterSchema): Record<string, unknown> {
   const out: Record<string, unknown> = { type: schema.type };
   if (schema.description) out.description = schema.description;
   if (schema.enum?.length) out.enum = schema.enum;
+  if (typeof schema.minimum === 'number') out.minimum = schema.minimum;
+  if (typeof schema.maximum === 'number') out.maximum = schema.maximum;
+  if (schema.items) out.items = toGeminiSchema(schema.items);
   if (schema.properties) {
     out.properties = Object.fromEntries(
       Object.entries(schema.properties).map(([k, v]) => [k, toGeminiSchema(v)]),
@@ -189,6 +193,9 @@ export class GeminiLlmService implements LlmProvider {
 
       const calls = assistantMsg.tool_calls ?? [];
       if (calls.length === 0) {
+        if (!assistantMsg.content?.trim() && input.requireSubstantiveReply) {
+          throw new BadGatewayException('Языковая модель вернула пустой ответ');
+        }
         return {
           reply: assistantMsg.content?.trim() || EMPTY_REPLY_FALLBACK,
           model: usedModel,
@@ -225,6 +232,9 @@ export class GeminiLlmService implements LlmProvider {
       }
     }
 
+    if (input.requireSubstantiveReply) {
+      throw new BadGatewayException('Языковая модель не завершила анализ за допустимое число шагов');
+    }
     return {
       reply:
         'Не удалось завершить подбор за несколько шагов. Уточните, пожалуйста, мероприятие и количество мест.',
@@ -302,6 +312,9 @@ export class GeminiLlmService implements LlmProvider {
           .map((part) => part.text)
           .join('')
           .trim();
+        if (!reply && input.requireSubstantiveReply) {
+          throw new BadGatewayException('Языковая модель вернула пустой ответ');
+        }
         return {
           reply: reply || EMPTY_REPLY_FALLBACK,
           model: activeModel,
@@ -339,6 +352,9 @@ export class GeminiLlmService implements LlmProvider {
       contents.push({ role: 'user', parts: responseParts });
     }
 
+    if (input.requireSubstantiveReply) {
+      throw new BadGatewayException('Языковая модель не завершила анализ за допустимое число шагов');
+    }
     return {
       reply:
         'Не удалось завершить подбор за несколько шагов. Уточните, пожалуйста, мероприятие и количество мест.',

@@ -1,18 +1,12 @@
 import {
-  CheckCircle2,
-  CreditCard,
-  ExternalLink,
-  RefreshCw,
-  RotateCcw,
-  Sparkles,
-  XCircle,
-} from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AlertDescription } from "./ui/alert";
-import { Badge } from "./ui/badge";
-import { Button } from "./ui/button";
-import { PromptBox } from "./ui/prompt-box";
-import { StreamingResponse } from "./ui/streaming-response";
+  IconCircleArrowUpRightFilled as ArrowUpRight,
+  IconPlayerStopFilled as CircleStop,
+  IconSquareRoundedMinusFilled as Minus,
+  IconSquareRoundedPlusFilled as RotateCcw,
+  IconSparklesFilled as Sparkles,
+} from "@tabler/icons-react";
+import { motion, useReducedMotion } from "motion/react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   clearProfileChat,
   loadProfileChat,
@@ -21,428 +15,426 @@ import {
   type ProfileChatState,
   type StoredChatMessage,
 } from "~/lib/chat.client";
-import { bookingStatusLabels, money, seatsLabel } from "~/lib/format";
-import type {
-  BookingStatus,
-  ChatBookingCard,
-  PublicProfile,
-} from "~/lib/types";
+import { invoiceLabels, money } from "~/lib/finance";
+import type { FinanceChatProgress, FinanceSnapshot } from "~/lib/finance.types";
+import { Button } from "./ui/button";
+import { PromptBox } from "./ui/prompt-box";
+import { StreamingResponse } from "./ui/streaming-response";
+import {
+  AiStatus,
+  AiStatusIcon,
+  type AiStatusStateConfig,
+} from "./ui/ai-status";
+
+const REPLY_STATES: Record<string, AiStatusStateConfig> = {
+  thinking: { label: "Думаю" },
+  researching: { label: "Ищу заказы" },
+  analyzing: { label: "Проверяю платежи" },
+  writing: { label: "Пишу" },
+  preparing: {
+    label: "Готовлю черновики",
+    icon: <AiStatusIcon state="writing" />,
+  },
+  done: { label: (time) => (time ? `Решено за ${time}` : "Готово") },
+  stopped: {
+    label: "Остановлено",
+    icon: <CircleStop size={18} />,
+    active: false,
+  },
+  error: { label: "Ошибка" },
+};
+
+const TOOL_COMPLETED: Record<string, string> = {
+  audit_finance: "Платежи проверены",
+  query_orders: "Поиск завершён",
+  inspect_order: "Заказ проверен",
+  prepare_invoices: "Черновики готовы",
+};
+
+function progressState(progress: FinanceChatProgress | null) {
+  if (progress?.type !== "tool_start") return "thinking";
+  if (progress.tool === "query_orders") return "researching";
+  if (progress.tool === "prepare_invoices") return "preparing";
+  return "analyzing";
+}
 
 interface ChatPanelProps {
-  profile: PublicProfile;
-  publicApiUrl: string;
+  snapshot: FinanceSnapshot;
+  onSnapshot: (snapshot: FinanceSnapshot) => void;
+  onCollapse: () => void;
   externalPrompt: { id: number; text: string } | null;
-  onBookingsChanged: () => void;
-}
-
-const QUICK_PROMPTS: Record<string, string[]> = {
-  dvizh: [
-    "Что есть на выходных на двоих до 1 500 ₽?",
-    "Хочу 4 места на камерный квартирник",
-    "Проверь статус моей оплаты",
-  ],
-  studio: [
-    "Какие мастер-классы есть на выходных до 2 000 ₽?",
-    "Хочу вдвоём на гончарный круг",
-    "Проверь статус моей оплаты",
-  ],
-};
-
-const PLACEHOLDERS = [
-  "Нас двое, хотим в субботу до 1 500 ₽...",
-  "Какие мероприятия ещё со свободными местами?",
-  "Я оплатил, проверь статус моей брони",
-  "Хочу отменить бронь, какие условия возврата?",
-];
-
-const statusVariant: Record<
-  BookingStatus,
-  "soft" | "default" | "destructive" | "outline"
-> = {
-  awaiting_payment: "soft",
-  needs_check: "destructive",
-  paid: "default",
-  canceled: "outline",
-  expired: "outline",
-};
-
-function formatTime(iso: string) {
-  return new Intl.DateTimeFormat("ru-RU", {
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Asia/Vladivostok",
-  }).format(new Date(iso));
-}
-
-function BookingCard({
-  booking,
-  disabled,
-  awaitingCancelConfirm,
-  onAction,
-}: {
-  booking: ChatBookingCard;
-  disabled: boolean;
-  awaitingCancelConfirm: boolean;
-  onAction: (prompt: string) => void;
-}) {
-  const refundRequested = Boolean(booking.paymentStatus?.includes("заявка"));
-  return (
-    <div className="mt-3 rounded-2xl border border-border bg-background p-4 text-sm">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <p className="font-medium leading-snug">{booking.eventTitle}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {seatsLabel(booking.seats)} · {money(booking.amountKopecks)}
-          </p>
-        </div>
-        <Badge variant={statusVariant[booking.status]}>
-          {bookingStatusLabels[booking.status]}
-        </Badge>
-      </div>
-
-      {booking.status === "awaiting_payment" && booking.holdUntil && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          Резерв держится до {formatTime(booking.holdUntil)} (Владивосток)
-        </p>
-      )}
-
-      {booking.paymentStatus?.includes("заявка") && (
-        <p className="mt-2 text-xs font-medium text-primary">
-          {booking.paymentStatus}
-        </p>
-      )}
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {booking.status === "awaiting_payment" && booking.paymentUrl && (
-          <a
-            href={booking.paymentUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-          >
-            <CreditCard className="size-3.5" />
-            Оплатить в ЮKassa
-            <ExternalLink className="size-3" />
-          </a>
-        )}
-        {(booking.status === "awaiting_payment" ||
-          booking.status === "needs_check") && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={disabled}
-            onClick={() =>
-              onAction(`Проверь статус оплаты по брони ${booking.id}`)
-            }
-          >
-            <RefreshCw className="size-3.5" />
-            Проверить оплату
-          </Button>
-        )}
-        {(booking.status === "awaiting_payment" || booking.status === "paid") &&
-          !refundRequested &&
-          (awaitingCancelConfirm ? (
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              disabled={disabled}
-              onClick={() =>
-                onAction(
-                  booking.status === "paid"
-                    ? `Да, подтверждаю отмену брони ${booking.id} и создание заявки на возврат.`
-                    : `Да, подтверждаю отмену брони ${booking.id}.`,
-                )
-              }
-            >
-              <XCircle className="size-3.5" />
-              Подтвердить отмену
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={disabled}
-              onClick={() =>
-                onAction(`Хочу отменить бронь ${booking.id}, какие условия?`)
-              }
-            >
-              <XCircle className="size-3.5" />
-              Отменить
-            </Button>
-          ))}
-        {booking.status === "paid" && (
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-foreground">
-            <CheckCircle2 className="size-3.5 text-primary" />
-            Оплата подтверждена
-          </span>
-        )}
-      </div>
-    </div>
-  );
+  onShowOrder: (id: string) => void;
+  onShowInvoice: (id: string) => void;
 }
 
 export function ChatPanel({
-  profile,
-  publicApiUrl,
+  snapshot,
+  onSnapshot,
+  onCollapse,
   externalPrompt,
-  onBookingsChanged,
+  onShowOrder,
+  onShowInvoice,
 }: ChatPanelProps) {
-  const [state, setState] = useState<ProfileChatState>(() =>
-    loadProfileChat(profile.id),
-  );
+  const [state, setState] = useState<ProfileChatState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<FinanceChatProgress | null>(null);
+  const [reveal, setReveal] = useState<{
+    id: string;
+    stopped: boolean;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  const controller = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const lastExternalId = useRef<number>(0);
+  const lastExternal = useRef(0);
+  const reduced = useReducedMotion();
+  const working = busy || reveal !== null;
 
   useEffect(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setBusy(false);
-    setError(null);
-    setState(loadProfileChat(profile.id));
-  }, [profile.id]);
+    setState(loadProfileChat(snapshot.profile.id));
+    return () => {
+      controller.current?.abort();
+      controller.current = null;
+    };
+  }, [snapshot.profile.id]);
 
+  const sessionId = state?.sessionId;
   useEffect(() => {
-    const el = listRef.current;
-    if (el) {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    }
-  }, [state.messages, busy]);
+    if (sessionId) inputRef.current?.focus({ preventScroll: true });
+  }, [sessionId]);
 
-  const sendMessage = useCallback(
-    async (rawText: string) => {
-      const text = rawText.trim();
-      if (!text || busy) return;
-      setError(null);
-
-      const userMessage: StoredChatMessage = {
-        id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+  const send = useCallback(
+    async (value: string) => {
+      const text = value.trim();
+      if (!text || !state || controller.current || reveal) return;
+      const abort = new AbortController();
+      const assistantId = crypto.randomUUID();
+      controller.current = abort;
+      const user: StoredChatMessage = {
+        id: crypto.randomUUID(),
         role: "user",
         content: text,
-        status: "done",
       };
-      const nextMessages = [...state.messages, userMessage];
-      const optimistic: ProfileChatState = { ...state, messages: nextMessages };
-      setState(optimistic);
-      saveProfileChat(profile.id, optimistic);
+      const next = { ...state, messages: [...state.messages, user] };
+      setState(next);
+      saveProfileChat(snapshot.profile.id, next);
       setBusy(true);
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-
+      setReveal({ id: assistantId, stopped: false });
+      setProgress(null);
+      setError(null);
       try {
         const response = await sendChatRequest(
-          publicApiUrl,
           {
-            profileId: profile.id,
+            profileId: snapshot.profile.id,
             sessionId: state.sessionId,
-            messages: nextMessages.slice(-24).map((m) => ({
-              role: m.role,
-              content: m.content,
+            messages: next.messages.slice(-24).map((message) => ({
+              role: message.role,
+              content: message.content,
             })),
-            knownBookingIds: state.knownBookingIds,
           },
-          controller.signal,
+          abort.signal,
+          (event) => {
+            if (controller.current === abort) setProgress(event);
+          },
         );
-
-        const newIds = response.bookings.map((b) => b.id);
-        const mergedIds = Array.from(
-          new Set([...state.knownBookingIds, ...newIds]),
-        ).slice(-10);
-
-        const assistantMessage: StoredChatMessage = {
-          id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        if (controller.current !== abort) return;
+        const assistant: StoredChatMessage = {
+          id: assistantId,
           role: "assistant",
           content: response.reply,
-          status: "streaming",
-          bookings: response.bookings,
+          orderIds: response.orderIds,
+          invoiceIds: response.invoiceIds,
           toolTrace: response.toolTrace,
           model: response.model,
         };
-
-        const updated: ProfileChatState = {
-          sessionId: state.sessionId,
-          messages: [...nextMessages, assistantMessage],
-          knownBookingIds: mergedIds,
-        };
+        const updated = { ...next, messages: [...next.messages, assistant] };
         setState(updated);
-        saveProfileChat(profile.id, updated);
-
-        if (response.bookings.length > 0) {
-          onBookingsChanged();
-        }
-      } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") {
-          setError("Запрос остановлен.");
-        } else {
+        saveProfileChat(snapshot.profile.id, updated);
+        onSnapshot(response.snapshot);
+      } catch (failure) {
+        if (controller.current === abort) {
+          setReveal(null);
           setError(
-            err instanceof Error
-              ? err.message
-              : "Не удалось связаться с ассистентом.",
+            failure instanceof Error && failure.name === "AbortError"
+              ? "Запрос остановлен. Можно отправить новый."
+              : failure instanceof Error
+                ? failure.message
+                : "Не удалось получить ответ от ассистента.",
           );
         }
       } finally {
-        abortRef.current = null;
-        setBusy(false);
+        if (controller.current === abort) {
+          controller.current = null;
+          setBusy(false);
+        }
       }
     },
-    [busy, onBookingsChanged, profile.id, publicApiUrl, state],
+    [state, snapshot.profile.id, onSnapshot, reveal],
   );
 
   useEffect(() => {
-    if (!externalPrompt || externalPrompt.id === lastExternalId.current) return;
-    lastExternalId.current = externalPrompt.id;
-    inputRef.current?.focus();
-    void sendMessage(externalPrompt.text);
-  }, [externalPrompt, sendMessage]);
+    if (
+      !state ||
+      working ||
+      !externalPrompt ||
+      lastExternal.current === externalPrompt.id
+    )
+      return;
+    lastExternal.current = externalPrompt.id;
+    void send(externalPrompt.text);
+  }, [state, working, externalPrompt, send]);
 
-  const handleStop = () => {
-    abortRef.current?.abort();
-  };
+  function finishReveal(id: string, visibleText: string) {
+    if (!state || reveal?.id !== id) return;
+    if (reveal.stopped) {
+      const updated = {
+        ...state,
+        messages: state.messages.map((message) =>
+          message.id === id
+            ? { ...message, content: visibleText, stopped: true }
+            : message,
+        ),
+      };
+      setState(updated);
+      saveProfileChat(snapshot.profile.id, updated);
+    }
+    setReveal(null);
+  }
 
-  const handleReset = () => {
-    abortRef.current?.abort();
-    setBusy(false);
-    setError(null);
-    setState(clearProfileChat(profile.id));
-  };
+  const messages: StoredChatMessage[] =
+    busy && reveal && state
+      ? [...state.messages, { id: reveal.id, role: "assistant", content: "" }]
+      : (state?.messages ?? []);
 
-  const quickPrompts = useMemo(
-    () =>
-      QUICK_PROMPTS[profile.id] ?? [
-        "Что есть в расписании на ближайшие выходные?",
-        "Проверь статус моей оплаты",
-      ],
-    [profile.id],
-  );
-
+  const prompts = [
+    "Где мы теряем выручку?",
+    "Ночные отмены дороже 3 000 ₽ за 2 дня",
+    "Найди двойные списания",
+  ];
   return (
-    <aside
-      aria-label="ИИ-чат бронирования"
-      className="flex flex-col rounded-3xl border border-border bg-card p-5 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7.5rem)]"
+    <motion.aside
+      id="finance-chat"
+      aria-label="Ассистент"
+      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.99 }}
+      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+      className="finance-chat flex flex-col overflow-hidden rounded-2xl border border-border bg-popover shadow-xl"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+          event.stopPropagation();
+          onCollapse();
+        }
+      }}
     >
-      <div className="flex items-start justify-between gap-3 border-b border-border pb-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Sparkles className="size-4 text-primary" />
-            <h2 className="font-display text-lg leading-tight">
-              Бронь в чате
-            </h2>
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border/70 p-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted">
+            <Sparkles className="size-4" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">Ассистент</h2>
           </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {profile.brand.name} · резерв {profile.policy.holdMinutes} мин ·
-            MCP ЮKassa
-          </p>
         </div>
-        {state.messages.length > 0 && (
+        <div className="flex gap-1">
+          {Boolean(state?.messages.length) && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Новый диалог"
+              title="Новый диалог"
+              onClick={() => {
+                controller.current?.abort();
+                controller.current = null;
+                setBusy(false);
+                setProgress(null);
+                setReveal(null);
+                setError(null);
+                lastExternal.current = externalPrompt?.id ?? 0;
+                setState(clearProfileChat(snapshot.profile.id));
+              }}
+            >
+              <RotateCcw className="size-3.5" />
+            </Button>
+          )}
           <Button
-            type="button"
             variant="ghost"
-            size="sm"
-            onClick={handleReset}
-            title="Начать новый диалог"
+            size="icon-sm"
+            aria-label="Свернуть чат"
+            onClick={onCollapse}
           >
-            <RotateCcw className="size-3.5" />
-            Сброс
+            <Minus />
           </Button>
-        )}
-      </div>
-
-      <div
-        ref={listRef}
-        className="my-4 flex min-h-[16rem] flex-1 flex-col gap-4 overflow-y-auto pr-1 [scrollbar-width:thin]"
-      >
-        {state.messages.length === 0 ? (
-          <div className="my-auto flex flex-col gap-3 py-4">
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Напишите в свободной форме дату, сколько нужно мест и бюджет —
-              подберу событие, забронирую и выдам ссылку на оплату.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {quickPrompts.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void sendMessage(prompt)}
-                  className="rounded-2xl border border-border bg-background px-3 py-2 text-left text-xs text-foreground transition-colors hover:border-primary/50 hover:bg-background/80"
-                >
-                  {prompt}
-                </button>
-              ))}
+        </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 [overflow-anchor:none]">
+        <div className="flex min-h-full flex-col gap-5">
+          {!state?.messages.length ? (
+            <div className="my-auto py-6">
+              <span className="mb-4 flex size-11 items-center justify-center rounded-2xl bg-muted">
+                <Sparkles className="size-5" />
+              </span>
+              <h3 className="text-xl font-semibold">
+                Давайте найдём ваши деньги.
+              </h3>
+              <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+                Разберу отмены, сверю повторы и возвраты. Подготовлю счета — вы
+                решите, какие подтвердить.
+              </p>
+              <div className="mt-6 flex flex-col gap-2">
+                {prompts.map((prompt) => (
+                  <button
+                    key={prompt}
+                    disabled={!state || working}
+                    className="group flex items-center justify-between gap-3 rounded-xl bg-muted/60 p-3 text-left text-xs hover:bg-muted"
+                    onClick={() => void send(prompt)}
+                  >
+                    {prompt}
+                    <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground" />
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        ) : (
-          state.messages.map((message, index) => {
-            const isLast = index === state.messages.length - 1;
-            if (message.role === "user") {
-              return (
+          ) : (
+            messages.map((message, index) =>
+              message.role === "user" ? (
                 <div key={message.id} className="flex justify-end">
-                  <p className="max-w-[85%] rounded-2xl bg-primary px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words text-primary-foreground">
+                  <p className="max-w-80 rounded-2xl rounded-br-md bg-muted px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap break-words">
                     {message.content}
                   </p>
                 </div>
-              );
-            }
-            return (
-              <div key={message.id} className="flex flex-col">
-                <div className="rounded-2xl bg-background/80 px-4 py-3">
-                  <StreamingResponse
-                    text={message.content}
-                    status={message.status === "streaming" && isLast ? "streaming" : "done"}
-                    ink={profile.brand.theme.primary}
-                    actions={isLast}
+              ) : (
+                <div key={message.id} className="min-w-0">
+                  <AiStatus
+                    state={
+                      reveal?.id === message.id
+                        ? reveal.stopped
+                          ? "stopped"
+                          : busy
+                            ? progressState(progress)
+                            : "writing"
+                        : message.stopped
+                          ? "stopped"
+                          : "done"
+                    }
+                    states={REPLY_STATES}
+                    detail={
+                      reveal?.id === message.id &&
+                      busy &&
+                      progress?.type === "tool_end"
+                        ? progress.ok
+                          ? TOOL_COMPLETED[progress.tool] ||
+                            "Проверка завершена"
+                          : "Ошибка проверки"
+                        : undefined
+                    }
+                    className="mb-3"
                   />
-                  {message.bookings?.map((booking) => (
-                    <BookingCard
-                      key={booking.id}
-                      booking={booking}
-                      disabled={busy}
-                      awaitingCancelConfirm={
-                        /подтвер\w*\s+отмен|отменить\s+брон|заявк\w*\s+на\s+возврат/i.test(
-                          message.content,
-                        )
+                  {message.content && (
+                    <StreamingResponse
+                      text={message.content}
+                      status={
+                        reveal?.id === message.id && reveal.stopped
+                          ? "stopped"
+                          : "done"
                       }
-                      onAction={(prompt) => void sendMessage(prompt)}
+                      animateOnMount={reveal?.id === message.id}
+                      onRevealComplete={
+                        reveal?.id === message.id
+                          ? (visibleText) =>
+                              finishReveal(message.id, visibleText)
+                          : undefined
+                      }
+                      actions={index === messages.length - 1}
                     />
-                  ))}
+                  )}
+                  {reveal?.id !== message.id &&
+                    message.orderIds?.slice(0, 4).map((id) => {
+                      const order = snapshot.orders.find(
+                        (row) => row.id === id,
+                      );
+                      return order ? (
+                        <button
+                          className="mt-2 flex w-full items-center justify-between gap-3 rounded-xl bg-muted/60 p-3 text-left text-xs"
+                          key={id}
+                          onClick={() => onShowOrder(id)}
+                        >
+                          <span>
+                            <span className="font-medium">
+                              {order.number} · {order.customer.name}
+                            </span>
+                            <span className="mt-1 block text-muted-foreground">
+                              {money(order.amountKopecks)}
+                            </span>
+                          </span>
+                          <ArrowUpRight className="size-3.5 shrink-0" />
+                        </button>
+                      ) : null;
+                    })}
+                  {reveal?.id !== message.id &&
+                    message.invoiceIds?.map((id) => {
+                      const invoice = snapshot.invoices.find(
+                        (row) => row.id === id,
+                      );
+                      return invoice ? (
+                        <button
+                          className="mt-2 flex w-full items-center justify-between gap-3 rounded-xl border border-border p-3 text-left text-xs"
+                          key={id}
+                          onClick={() => onShowInvoice(id)}
+                        >
+                          <span>
+                            <span className="font-medium">
+                              {invoice.customerName} ·{" "}
+                              {money(invoice.amountKopecks)}
+                            </span>
+                            <span className="mt-1 block text-muted-foreground">
+                              {invoiceLabels[invoice.status]}
+                              {invoice.status === "draft"
+                                ? " · проверить и подтвердить"
+                                : ""}
+                            </span>
+                          </span>
+                          <ArrowUpRight className="size-3.5 shrink-0" />
+                        </button>
+                      ) : null;
+                    })}
                 </div>
-              </div>
-            );
-          })
-        )}
-
-        {busy && (
-          <div className="rounded-2xl bg-background/60 px-4 py-3">
-            <StreamingResponse
-              text=""
-              status="streaming"
-              ink={profile.brand.theme.primary}
-              actions={false}
-            />
-          </div>
-        )}
+              ),
+            )
+          )}
+          {error && (
+            <div role="alert" className="min-w-0">
+              <AiStatus
+                state="error"
+                states={REPLY_STATES}
+                timer={false}
+                className="mb-2"
+              />
+              <p className="text-sm leading-relaxed text-destructive">
+                {error}
+              </p>
+            </div>
+          )}
+        </div>
       </div>
-
-      {error && (
-        <Alert variant="destructive" className="mb-3">
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
-
-      <PromptBox
-        inputRef={inputRef}
-        placeholder={PLACEHOLDERS}
-        status={busy ? "streaming" : "idle"}
-        onSubmit={(prompt) => void sendMessage(prompt)}
-        onStop={handleStop}
-      />
-    </aside>
+      <div className="shrink-0 p-4 pt-2">
+        <PromptBox
+          inputRef={inputRef}
+          inputProps={{ "aria-label": "Сообщение ассистенту", maxLength: 2000 }}
+          placeholder={[
+            "Найдите потери за последние два дня…",
+            "Почему клиенты не завершают оплату?",
+            "Подготовьте счета со скидкой 5%…",
+          ]}
+          status={working ? "streaming" : "idle"}
+          disabled={!state}
+          onSubmit={(prompt) => void send(prompt)}
+          onStop={() => {
+            if (controller.current) controller.current.abort();
+            else
+              setReveal((current) => current && { ...current, stopped: true });
+          }}
+        />
+      </div>
+    </motion.aside>
   );
 }

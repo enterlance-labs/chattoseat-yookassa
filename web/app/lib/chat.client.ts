@@ -1,109 +1,158 @@
-import type { ChatApiResponse, ChatBookingCard, ChatToolTrace } from "./types";
-
+import type {
+  FinanceChatProgress,
+  FinanceChatResponse,
+  FinanceChatStreamEvent,
+  FinanceToolTrace,
+} from "./finance.types";
 export interface StoredChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
-  status?: "streaming" | "done" | "stopped";
-  bookings?: ChatBookingCard[];
-  toolTrace?: ChatToolTrace[];
+  stopped?: boolean;
+  orderIds?: string[];
+  invoiceIds?: string[];
+  toolTrace?: FinanceToolTrace[];
   model?: string;
 }
-
 export interface ProfileChatState {
   sessionId: string;
   messages: StoredChatMessage[];
-  knownBookingIds: string[];
 }
-
-function storageKey(profileId: string) {
-  return `chattoseat:chat:${profileId}`;
-}
-
-export function createSessionId(): string {
-  const raw =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID().replaceAll("-", "")
-      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
-  return `s_${raw.slice(0, 24)}`;
-}
-
-export function loadProfileChat(profileId: string): ProfileChatState {
-  const fallback: ProfileChatState = {
-    sessionId: createSessionId(),
-    messages: [],
-    knownBookingIds: [],
-  };
-  if (typeof window === "undefined") return fallback;
+const storageKey = (profile: string) => `paypulse:chat:${profile}`;
+const fresh = (): ProfileChatState => ({
+  sessionId: `s_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`,
+  messages: [],
+});
+export function loadProfileChat(profile: string): ProfileChatState {
   try {
-    const raw = window.sessionStorage.getItem(storageKey(profileId));
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<ProfileChatState>;
-    if (!parsed.sessionId || !Array.isArray(parsed.messages)) return fallback;
-    return {
-      sessionId: parsed.sessionId,
-      messages: parsed.messages.map((item) => ({
-        ...item,
-        status: "done",
-      })),
-      knownBookingIds: Array.isArray(parsed.knownBookingIds)
-        ? parsed.knownBookingIds
-        : [],
-    };
+    const raw = sessionStorage.getItem(storageKey(profile));
+    if (raw) {
+      const state = JSON.parse(raw) as ProfileChatState;
+      if (typeof state.sessionId === "string" && Array.isArray(state.messages))
+        return {
+          ...state,
+          messages: state.messages
+            .filter(
+              (message) =>
+                (message.role === "user" || message.role === "assistant") &&
+                typeof message.content === "string",
+            )
+            .slice(-50),
+        };
+    }
   } catch {
-    return fallback;
+    /* Storage can be disabled in private browsing. */
+  }
+  return fresh();
+}
+export function saveProfileChat(profile: string, state: ProfileChatState) {
+  try {
+    sessionStorage.setItem(
+      storageKey(profile),
+      JSON.stringify({ ...state, messages: state.messages.slice(-50) }),
+    );
+  } catch {
+    /* Keep the active conversation when storage is unavailable. */
   }
 }
-
-export function saveProfileChat(profileId: string, state: ProfileChatState): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(storageKey(profileId), JSON.stringify(state));
-  } catch {
-    // Игнорируем переполнение или запрет sessionStorage в приватном режиме.
-  }
+export function clearProfileChat(profile: string) {
+  const state = fresh();
+  saveProfileChat(profile, state);
+  return state;
 }
-
-export function clearProfileChat(profileId: string): ProfileChatState {
-  const next: ProfileChatState = {
-    sessionId: createSessionId(),
-    messages: [],
-    knownBookingIds: [],
-  };
-  saveProfileChat(profileId, next);
-  return next;
-}
-
 export async function sendChatRequest(
-  apiOrigin: string,
   payload: {
     profileId: string;
     sessionId: string;
     messages: { role: "user" | "assistant"; content: string }[];
-    knownBookingIds: string[];
   },
-  signal?: AbortSignal,
-): Promise<ChatApiResponse> {
-  const base = apiOrigin.replace(/\/+$/, "");
-  const response = await fetch(`${base}/api/chat`, {
+  signal: AbortSignal,
+  onProgress?: (event: FinanceChatProgress) => void,
+): Promise<FinanceChatResponse> {
+  const response = await fetch("/resources/finance", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Accept: "application/json",
+      Accept: "application/x-ndjson",
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ kind: "chat_stream", payload }),
     signal,
   });
-
+  signal.throwIfAborted();
   if (!response.ok) {
-    const problem = (await response.json().catch(() => ({}))) as {
-      detail?: string;
-      title?: string;
-    };
+    const problem = await response.json().catch(() => ({}));
     throw new Error(
-      problem.detail || problem.title || "Не удалось получить ответ от ассистента.",
+      problem.detail ||
+        problem.error ||
+        "Не удалось получить ответ от ассистента.",
     );
   }
+  if (
+    !response.body ||
+    !response.headers.get("Content-Type")?.includes("application/x-ndjson")
+  ) {
+    throw new Error("Не удалось открыть поток ответа ассистента.");
+  }
 
-  return (await response.json()) as ChatApiResponse;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const disconnected = "Соединение с ассистентом прервалось. Повторите запрос.";
+  const cancel = () => {
+    void reader.cancel(signal.reason).catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+
+  const readEvent = (line: string): FinanceChatResponse | undefined => {
+    if (!line.trim()) return;
+    let event: FinanceChatStreamEvent;
+    try {
+      event = JSON.parse(line) as FinanceChatStreamEvent;
+    } catch {
+      throw new Error(
+        "Не удалось прочитать ответ ассистента. Повторите запрос.",
+      );
+    }
+    if (event.type === "error") throw new Error(event.message);
+    if (event.type === "result") return event.data;
+    if (
+      event.type === "status" ||
+      event.type === "tool_start" ||
+      event.type === "tool_end"
+    )
+      onProgress?.(event);
+  };
+
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch {
+        signal.throwIfAborted();
+        throw new Error(disconnected);
+      }
+      signal.throwIfAborted();
+      buffer += chunk.done
+        ? decoder.decode()
+        : decoder.decode(chunk.value, { stream: true });
+      let boundary: number;
+      while ((boundary = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 1);
+        const result = readEvent(line);
+        if (result) return result;
+      }
+      if (chunk.done) {
+        const result = readEvent(buffer);
+        if (result) return result;
+        throw new Error(disconnected);
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }

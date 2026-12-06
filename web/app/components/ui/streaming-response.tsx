@@ -1,4 +1,10 @@
-import { Check, Copy, RotateCcw, ThumbsDown, ThumbsUp } from "lucide-react";
+import {
+  IconCheckFilled as Check,
+  IconCopyFilled as Copy,
+  IconFidgetSpinnerFilled as RotateCcw,
+  IconThumbDownFilled as ThumbsDown,
+  IconThumbUpFilled as ThumbsUp,
+} from "@tabler/icons-react";
 import {
   AnimatePresence,
   motion,
@@ -12,16 +18,16 @@ import { cn } from "~/lib/utils";
 export type StreamingResponseStatus = "streaming" | "done" | "stopped";
 export type StreamingResponseFeedback = "up" | "down" | null;
 
-const SPEED = 18;
-const MAX_CHUNK = 4;
-const CATCH_UP = 14;
-const SENTENCE_PAUSE_MS = 140;
-const CLAUSE_PAUSE_MS = 60;
-const SHARPEN_MS = 220;
-const DEVELOP_MS = 420;
-const GLIDE_MS = 160;
-const STAGGER_MS = 14;
-const MAX_STAGGER_MS = 50;
+const SPEED = 8;
+const MAX_CHUNK = 3;
+const CATCH_UP = 16;
+const SENTENCE_PAUSE_MS = 240;
+const CLAUSE_PAUSE_MS = 90;
+const SHARPEN_MS = 260;
+const DEVELOP_MS = 520;
+const GLIDE_MS = 180;
+const STAGGER_MS = 16;
+const MAX_STAGGER_MS = 60;
 const COPIED_MS = 1600;
 
 const POP: Transition = { type: "spring", duration: 0.4, bounce: 0.45 };
@@ -47,6 +53,7 @@ type Inline =
 
 type Block =
   | { type: "p"; text: string }
+  | { type: "hr" }
   | { type: "quote"; text: string }
   | { type: "h"; level: number; text: string }
   | { type: "ul"; start: number; items: string[] }
@@ -54,7 +61,9 @@ type Block =
   | { type: "code"; lang: string; text: string };
 
 const FENCE = /^\s*```(.*)$/;
-const HEADING = /^(#{1,3})\s+(.*)$/;
+const HEADING = /^(#{1,6})\s+(.*)$/;
+const THEMATIC_BREAK =
+  /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})\r?$/;
 const QUOTE = /^>\s?(.*)$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const ORDERED = /^\s*(\d+)[.)]\s+(.*)$/;
@@ -62,6 +71,7 @@ const SAFE_HREF = /^(https?:|mailto:|\/|#)/i;
 
 const startsBlock = (line: string) =>
   FENCE.test(line) ||
+  THEMATIC_BREAK.test(line) ||
   HEADING.test(line) ||
   QUOTE.test(line) ||
   BULLET.test(line) ||
@@ -82,10 +92,19 @@ function parseBlocks(src: string): Block[] {
         i += 1;
       }
       i += 1;
-      blocks.push({ type: "code", lang: fence[1].trim(), text: body.join("\n") });
+      blocks.push({
+        type: "code",
+        lang: fence[1].trim(),
+        text: body.join("\n"),
+      });
       continue;
     }
     if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    if (THEMATIC_BREAK.test(line)) {
+      blocks.push({ type: "hr" });
       i += 1;
       continue;
     }
@@ -105,7 +124,11 @@ function parseBlocks(src: string): Block[] {
     if (list) {
       const items: string[] = [];
       const start = Number.parseInt(line.match(ORDERED)?.[1] ?? "1", 10);
-      while (i < lines.length && list.test(lines[i])) {
+      while (
+        i < lines.length &&
+        list.test(lines[i]) &&
+        !THEMATIC_BREAK.test(lines[i])
+      ) {
         const match = lines[i].match(list)!;
         items.push(match[match.length - 1]);
         i += 1;
@@ -168,13 +191,21 @@ function parseInline(src: string, final: boolean): Inline[] {
         i = end < 0 ? src.length : end + 1;
         continue;
       }
-    } else if (c === "*" && next === "*" && src[i + 2] && !/\s/.test(src[i + 2])) {
+    } else if (
+      c === "*" &&
+      next === "*" &&
+      src[i + 2] &&
+      !/\s/.test(src[i + 2])
+    ) {
       const end = close("**", i + 2);
       if (end !== -2) {
         flush();
         out.push({
           type: "strong",
-          children: parseInline(src.slice(i + 2, end < 0 ? undefined : end), final),
+          children: parseInline(
+            src.slice(i + 2, end < 0 ? undefined : end),
+            final,
+          ),
         });
         i = end < 0 ? src.length : end + 2;
         continue;
@@ -189,7 +220,10 @@ function parseInline(src: string, final: boolean): Inline[] {
         flush();
         out.push({
           type: "em",
-          children: parseInline(src.slice(i + 1, end < 0 ? undefined : end), final),
+          children: parseInline(
+            src.slice(i + 1, end < 0 ? undefined : end),
+            final,
+          ),
         });
         i = end < 0 ? src.length : end + 1;
         continue;
@@ -490,9 +524,14 @@ function SwapIcon({
   );
 }
 
-export type StreamingResponseProps = Omit<React.ComponentProps<"div">, "children"> & {
+export type StreamingResponseProps = Omit<
+  React.ComponentProps<"div">,
+  "children"
+> & {
   text: string;
   status?: StreamingResponseStatus;
+  animateOnMount?: boolean;
+  onRevealComplete?: (visibleText: string) => void;
   speed?: number;
   ink?: string;
   actions?: boolean;
@@ -506,6 +545,8 @@ export type StreamingResponseProps = Omit<React.ComponentProps<"div">, "children
 export function StreamingResponse({
   text,
   status = "done",
+  animateOnMount = false,
+  onRevealComplete,
   speed = SPEED,
   ink,
   actions = true,
@@ -519,7 +560,9 @@ export function StreamingResponse({
   const reduced = !!useReducedMotion();
   const streaming = status === "streaming";
 
-  const [initial] = useState(() => (status === "streaming" ? 0 : text.length));
+  const [initial] = useState(() =>
+    status === "streaming" || animateOnMount ? 0 : text.length,
+  );
   const [shown, setShown] = useState(initial);
   const [initialWords] = useState(() => {
     const ctx: Ctx = { i: 0, from: Infinity, ink, caret: null };
@@ -562,7 +605,8 @@ export function StreamingResponse({
           : /[,;:]/.test(tail)
             ? CLAUSE_PAUSE_MS
             : 0;
-        const gap = ((chunk * 1000) / Math.max(speed, 1)) * (0.5 + Math.random());
+        const gap =
+          ((chunk * 1000) / Math.max(speed, 1)) * (0.5 + Math.random());
         wait.current += (gap + pause) / (1 + backlog / CATCH_UP);
       }
       const end =
@@ -581,6 +625,13 @@ export function StreamingResponse({
 
   const visible = text.slice(0, shown);
   const settled = status === "stopped" || (!streaming && shown >= text.length);
+  const reported = useRef(false);
+  useEffect(() => {
+    if (!settled || reported.current) return;
+    reported.current = true;
+    onRevealComplete?.(visible);
+  }, [settled, visible, onRevealComplete]);
+
   const caretTrack = useRef<CaretTrack>(null);
   const caret = !settled ? (
     <Caret key="caret" ink={ink} reduced={reduced} trackRef={caretTrack} />
@@ -595,7 +646,7 @@ export function StreamingResponse({
   const blocks = parseBlocks(visible);
   const content = blocks.map((block, n) => (
     <React.Fragment key={`b${run}-${n}`}>
-      {renderBlock(block, ctx, n === blocks.length - 1 && !!caret, !streaming)}
+      {renderBlock(block, ctx, n === blocks.length - 1 && !!caret, settled)}
     </React.Fragment>
   ));
 
@@ -645,7 +696,10 @@ export function StreamingResponse({
             className="-ml-1.5 mt-1.5 flex items-center text-muted-foreground"
           >
             <motion.span variants={itemVariants}>
-              <IconButton label={copied ? "Скопировано" : "Скопировать"} onClick={copy}>
+              <IconButton
+                label={copied ? "Скопировано" : "Скопировать"}
+                onClick={copy}
+              >
                 <SwapIcon
                   on={copied}
                   off={<Copy className="size-3.5" />}
@@ -697,11 +751,7 @@ export function StreamingResponse({
                       animate={{ scale: 1, rotate: 0 }}
                       transition={POP}
                     >
-                      <Icon
-                        className="size-3.5"
-                        fill={active ? "currentColor" : "none"}
-                        fillOpacity={0.2}
-                      />
+                      <Icon className="size-3.5" />
                     </motion.span>
                   </IconButton>
                 </motion.span>
@@ -720,6 +770,7 @@ function renderBlock(
   caret: boolean,
   final = true,
 ): React.ReactNode {
+  if (block.type === "hr") return <hr className="my-2 border-border" />;
   const inline = (src: string, withCaret: boolean) => {
     const nodes = renderInline(parseInline(src, final), ctx);
     return withCaret ? [...nodes, ctx.caret] : nodes;
@@ -744,7 +795,9 @@ function renderBlock(
     );
   }
   if (block.type === "h") {
-    const Tag = (["h3", "h4", "h5"] as const)[block.level - 1];
+    const Tag = (["h3", "h4", "h5", "h6"] as const)[
+      Math.min(block.level - 1, 3)
+    ];
     return (
       <Tag
         className={cn(
@@ -767,10 +820,14 @@ function renderBlock(
     const List = block.type;
     return (
       <List
-        start={block.type === "ol" && block.start !== 1 ? block.start : undefined}
+        start={
+          block.type === "ol" && block.start !== 1 ? block.start : undefined
+        }
         className={cn(
           "flex flex-col gap-1 pl-4 marker:text-muted-foreground",
-          block.type === "ul" ? "list-disc" : "list-decimal marker:tabular-nums",
+          block.type === "ul"
+            ? "list-disc"
+            : "list-decimal marker:tabular-nums",
         )}
       >
         {block.items.map((item, n) => (

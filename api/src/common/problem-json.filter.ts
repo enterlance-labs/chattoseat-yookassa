@@ -127,14 +127,30 @@ export class ProblemJsonFilter implements ExceptionFilter {
         ? exception.getStatus()
         : (known?.status ?? HttpStatus.INTERNAL_SERVER_ERROR);
 
+    const sensitiveSettingsRequest =
+      /^\/api\/finance\/(?:settings|connection)\/?$/.test(
+        request.originalUrl?.split('?', 1)[0] ?? '',
+      );
     const errors =
-      exception instanceof HttpException ? fieldErrors(exception) : null;
+      exception instanceof HttpException && !sensitiveSettingsRequest
+        ? fieldErrors(exception)
+        : null;
 
-    const detail = errors
+    const rawDetail = errors
       ? 'Проверьте заполнение полей'
       : exception instanceof HttpException
         ? exception.message
         : (known?.detail ?? 'Внутренняя ошибка сервера');
+    // Nest's JSON parser errors can quote fragments of an invalid token body.
+    // Settings validators emit only fixed field labels and server-owned text.
+    const detail =
+      sensitiveSettingsRequest &&
+      status === HttpStatus.BAD_REQUEST &&
+      !/^(?:mcpToken:|gatewayId:|profileId:|name:|kind:|body:|Неизвестные параметры настроек)/u.test(
+        rawDetail,
+      )
+        ? 'Некорректный запрос настроек магазина'
+        : rawDetail;
 
     if (status >= 500) {
       this.logger.error(exception);

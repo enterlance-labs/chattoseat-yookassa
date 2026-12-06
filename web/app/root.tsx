@@ -1,52 +1,58 @@
 import {
   Links,
   Meta,
-  Outlet,
   Scripts,
   ScrollRestoration,
-  isRouteErrorResponse,
-  useRouteError,
-  useRouteLoaderData,
   data,
+  isRouteErrorResponse,
+  useLoaderData,
+  useRevalidator,
+  useRouteError,
 } from "react-router";
 import type { Route } from "./+types/root";
-import { Header, Footer } from "~/components/shell";
-import { ButtonLink, PageHeading } from "~/components/ui";
+import { DashboardShell } from "~/components/dashboard-shell";
+import { Button } from "~/components/ui/button";
 import { ApiError, serverApi } from "~/lib/api.server";
-import { profileFromUrl, themeStyle } from "~/lib/format";
-import type { Catalog, ProfileSummary } from "~/lib/types";
+import type { FinanceSnapshot } from "~/lib/finance.types";
 import "./app.css";
 
 export const links: Route.LinksFunction = () => [
-  { rel: "icon", type: "image/svg+xml", href: "/icon.svg", sizes: "any" },
+  { rel: "icon", type: "image/svg+xml", href: "/icon.svg" },
+  {
+    rel: "preload",
+    href: "/fonts/open-runde/OpenRunde-Regular.woff2",
+    as: "font",
+    type: "font/woff2",
+    crossOrigin: "anonymous",
+  },
+  {
+    rel: "preload",
+    href: "/fonts/open-runde/OpenRunde-Semibold.woff2",
+    as: "font",
+    type: "font/woff2",
+    crossOrigin: "anonymous",
+  },
 ];
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const profileId = profileFromUrl(new URL(request.url));
-  const publicApiUrl =
-    process.env.PUBLIC_API_URL?.trim().replace(/\/+$/, "") ?? "";
-  const headers = { "Cache-Control": "private, no-store" };
+  const profileId = new URL(request.url).searchParams.get("profile") || "dvizh";
   try {
-    const [profiles, catalog] = await Promise.all([
-      serverApi<ProfileSummary[]>("/profiles"),
-      serverApi<Catalog>(`/events?profileId=${encodeURIComponent(profileId)}`),
-    ]);
+    const snapshot = await serverApi<FinanceSnapshot>(
+      `/finance?profileId=${encodeURIComponent(profileId)}`,
+    );
     return data(
-      { profileId, profiles, catalog, publicApiUrl, error: null },
-      { headers },
+      { snapshot, error: null },
+      { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
     if (error instanceof ApiError && error.status === 404)
       throw new Response(error.message, { status: 404 });
     return data(
       {
-        profileId,
-        profiles: [] as ProfileSummary[],
-        catalog: null,
-        publicApiUrl,
-        error: error instanceof Error ? error.message : "API недоступен.",
+        snapshot: null,
+        error: error instanceof Error ? error.message : "Сервис недоступен",
       },
-      { headers },
+      { headers: { "Cache-Control": "no-store" } },
     );
   }
 }
@@ -56,10 +62,8 @@ export function headers() {
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  const root = useRouteLoaderData<typeof loader>("root");
-  const theme = root?.catalog?.profile.brand.theme;
   return (
-    <html lang="ru" style={theme ? themeStyle(theme) : undefined}>
+    <html lang="ru" suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -71,7 +75,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <body>
         <a
           href="#main"
-          className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:bg-background focus:p-4"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-lg focus:bg-background focus:p-4"
         >
           К содержимому
         </a>
@@ -84,32 +88,49 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 export default function App() {
-  return (
-    <>
-      <Header />
-      <main id="main" className="min-h-96">
-        <Outlet />
+  const { snapshot, error } = useLoaderData<typeof loader>();
+  const revalidator = useRevalidator();
+  if (!snapshot)
+    return (
+      <main
+        id="main"
+        className="mx-auto flex min-h-dvh max-w-lg flex-col justify-center gap-4 p-6"
+      >
+        <span className="font-semibold">PayPulse MCP</span>
+        <h1 className="text-2xl font-semibold">Не удалось загрузить магазин</h1>
+        <p className="text-sm text-muted-foreground">{error}</p>
+        <Button
+          className="self-start"
+          loading={revalidator.state === "loading"}
+          onClick={() => revalidator.revalidate()}
+        >
+          Попробовать снова
+        </Button>
       </main>
-      <Footer />
-    </>
+    );
+  return (
+    <DashboardShell key={snapshot.profile.id} initialSnapshot={snapshot} />
   );
 }
 
 export function ErrorBoundary() {
   const error = useRouteError();
-  const status = isRouteErrorResponse(error) ? error.status : 500;
+  const missing = isRouteErrorResponse(error) && error.status === 404;
   return (
-    <div className="site-container py-20">
-      <PageHeading
-        title={status === 404 ? "Страница не найдена" : "Страница временно недоступна"}
-      >
-        <p>
-          {status === 404
-            ? "Проверьте ссылку или профиль клиента."
-            : "Попробуйте открыть страницу снова немного позже."}
-        </p>
-      </PageHeading>
-      <ButtonLink to="/">На главную</ButtonLink>
-    </div>
+    <main className="mx-auto flex min-h-dvh max-w-lg flex-col justify-center gap-4 p-6">
+      <h1 className="text-2xl font-semibold">
+        {missing
+          ? "Страница или профиль не найдены"
+          : "Не удалось открыть PayPulse"}
+      </h1>
+      <p className="text-muted-foreground">
+        {missing
+          ? "Выберите один из демонстрационных магазинов."
+          : "Обновите страницу и попробуйте ещё раз."}
+      </p>
+      <a className="text-sm underline underline-offset-4" href="/">
+        Открыть демомагазин
+      </a>
+    </main>
   );
 }
